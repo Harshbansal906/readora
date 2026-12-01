@@ -4,12 +4,23 @@
  */
 
 require('dotenv').config();
+
+// Production JWT Secret Guard (Task 5)
+if (process.env.NODE_ENV === 'production') {
+  const secret = (process.env.JWT_SECRET || '').trim();
+  const DEV_FALLBACK_SECRET = 'readora_super_secret_jwt_key_2026_creator_sanctuary';
+  if (!secret || secret === DEV_FALLBACK_SECRET) {
+    console.error('FATAL: In production, a secure, non-default JWT_SECRET environment variable is strictly required.');
+    process.exit(1);
+  }
+}
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
 const cookieParser = require('cookie-parser');
 const path = require('path');
 const { db, initDB } = require('./db/database');
+const { ensureCsrfCookie } = require('./middleware/csrfMiddleware');
 
 const authRoutes = require('./routes/auth');
 const postRoutes = require('./routes/posts');
@@ -24,6 +35,7 @@ const conversationsRoutes = require('./routes/conversations');
 const messagesRoutes = require('./routes/messages');
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 5000;
 
 // Production Security Headers with LiveKit & Google Fonts CSP (Phase 11)
@@ -55,6 +67,7 @@ app.use((req, res, next) => {
 // CORS and Body Parsing Middlewares
 app.use(cors());
 app.use(cookieParser());
+app.use(ensureCsrfCookie);
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
@@ -77,9 +90,15 @@ app.use((req, res, next) => {
 });
 
 // Serve Static Frontend Assets (HTML, CSS, JS, Images)
+// Never serve stale cached HTML/JS/CSS across auth redirects or updates
 app.use(express.static(path.join(__dirname), {
   maxAge: '1h',
-  etag: true
+  etag: true,
+  setHeaders: (res, filePath) => {
+    if (/\.(html|js|css)$/i.test(filePath)) {
+      res.setHeader('Cache-Control', 'no-cache');
+    }
+  }
 }));
 
 // API Routes
@@ -169,6 +188,10 @@ app.get('/login', (req, res) => {
 
 app.get('/signup', (req, res) => {
   res.sendFile(path.join(__dirname, 'account.html'));
+});
+
+app.get('/onboarding', (req, res) => {
+  res.sendFile(path.join(__dirname, 'onboarding.html'));
 });
 
 // Unknown API routes should return JSON, not the home page

@@ -1,23 +1,32 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="READORA — A journal of long-form thought, critical essays, and reflective literature.">
+  <meta name="description"
+    content="READORA — A journal of long-form thought, critical essays, and reflective literature.">
   <title>READORA | A Journal of Long-Form Thought</title>
-  
+
   <!-- High-quality typography: Newsreader, IBM Plex Sans, Tiro/Noto Devanagari (Hindi) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Tiro+Devanagari+Hindi:ital@0;1&display=swap">
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Tiro+Devanagari+Hindi:ital@0;1&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <link rel="preload" as="style"
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Tiro+Devanagari+Hindi:ital@0;1&display=swap">
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Tiro+Devanagari+Hindi:ital@0;1&display=swap"
+    rel="stylesheet" media="print" onload="this.media='all'">
   <noscript>
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Tiro+Devanagari+Hindi:ital@0;1&display=swap" rel="stylesheet">
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&family=Noto+Sans+Devanagari:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Tiro+Devanagari+Hindi:ital@0;1&display=swap"
+      rel="stylesheet">
   </noscript>
-  
-  <link rel="stylesheet" href="style.css">
-  <link rel="icon" type="image/x-icon" href="https://www.bing.com/th/id/OIP.kTjssfQu3vohsl0CrLhGyAHaHa?w=183&h=211&c=8&rs=1&qlt=90&o=6&pid=3.1&rm=2">
+
+  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="icon" type="image/x-icon"
+    href="https://www.bing.com/th/id/OIP.kTjssfQu3vohsl0CrLhGyAHaHa?w=183&h=211&c=8&rs=1&qlt=90&o=6&pid=3.1&rm=2">
 </head>
+
 <body>
 
   <!-- Top Publication Masthead -->
@@ -35,10 +44,15 @@
 
       <!-- Understated Hairline Search -->
       <div class="header-search" style="position:relative;">
-        <svg class="header-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
-        <input type="text" id="search-input" class="header-search-input" placeholder="Search essays, topics, or authors..." aria-label="Search essays, topics, or authors">
+        <svg class="header-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor">
+          <circle cx="11" cy="11" r="8"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input type="text" id="search-input" class="header-search-input"
+          placeholder="Search essays, topics, or authors..." aria-label="Search essays, topics, or authors">
         <!-- Grouped Search Results Dropdown (Phase 10) -->
-        <div id="search-results-dropdown" class="search-dropdown-menu" style="display:none;" role="region" aria-label="Search results"></div>
+        <div id="search-results-dropdown" class="search-dropdown-menu" style="display:none;" role="region"
+          aria-label="Search results"></div>
       </div>
 
       <!-- Header Navigation & Single Primary Write Action -->
@@ -48,38 +62,69 @@
         <a href="#/saved" id="nav-saved-btn" class="nav-text-link">Saved</a>
         <a href="#/settings" id="nav-settings-btn" class="nav-text-link">Settings</a>
 
-        <!-- AI Reader Assistant Trigger (moved into header to prevent overlapping text) -->
-        <button id="btn-toggle-ai-panel" class="btn-icon-quiet" title="Readora AI Reader Assistant" aria-label="Open AI Assistant">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
-        </button>
-
         <!-- Theme Toggle -->
-        <button id="btn-theme-toggle" class="btn-icon-quiet" title="Toggle Light / Inverted Dark Mode" aria-label="Toggle theme">
-          <svg id="theme-toggle-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>
-          <svg id="theme-toggle-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line></svg>
+        <button id="btn-theme-toggle" class="btn-icon-quiet" title="Toggle Light / Inverted Dark Mode"
+          aria-label="Toggle theme">
+          <svg id="theme-toggle-icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <svg id="theme-toggle-icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+            <circle cx="12" cy="12" r="5"></circle>
+            <line x1="12" y1="1" x2="12" y2="3"></line>
+            <line x1="12" y1="21" x2="12" y2="23"></line>
+            <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
+            <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+            <line x1="1" y1="12" x2="3" y2="12"></line>
+            <line x1="21" y1="12" x2="23" y2="12"></line>
+            <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
+            <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+          </svg>
         </button>
 
         <!-- Direct Messages Indicator -->
-        <a href="#/messages" id="nav-messages-btn" class="btn-icon-quiet" title="Messages" aria-label="Messages" style="position:relative; text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
-          <span id="msg-badge" style="display:none; position:absolute; top:-3px; right:-3px; background:var(--accent); color:#fff; font-size:0.65rem; padding:1px 5px; border-radius:10px; font-weight:600;">0</span>
+        <a href="#/messages" id="nav-messages-btn" class="btn-icon-quiet" title="Messages" aria-label="Messages"
+          style="position:relative; text-decoration:none; display:inline-flex; align-items:center; justify-content:center;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path
+              d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z">
+            </path>
+          </svg>
+          <span id="msg-badge"
+            style="display:none; position:absolute; top:-3px; right:-3px; background:var(--accent); color:#fff; font-size:0.65rem; padding:1px 5px; border-radius:10px; font-weight:600;">0</span>
         </a>
 
         <!-- Notifications Indicator -->
-        <button id="btn-notifications" class="btn-icon-quiet" title="Notifications" aria-label="Notifications" style="position:relative;">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
-          <span id="notif-badge" style="display:none; position:absolute; top:-3px; right:-3px; background:var(--accent); color:#fff; font-size:0.65rem; padding:1px 5px; border-radius:10px; font-weight:600;">0</span>
+        <button id="btn-notifications" class="btn-icon-quiet" title="Notifications" aria-label="Notifications"
+          style="position:relative;">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+          <span id="notif-badge"
+            style="display:none; position:absolute; top:-3px; right:-3px; background:var(--accent); color:#fff; font-size:0.65rem; padding:1px 5px; border-radius:10px; font-weight:600;">0</span>
         </button>
 
-        <!-- User Identity Button -->
-        <button id="user-profile-badge" class="user-identity-btn" title="View Profile">
-          <span class="user-monogram" id="user-avatar-text">HB</span>
-          <span class="user-name-label" id="user-display-name">Harsh</span>
-        </button>
+        <!-- User Identity Button & Profile Dropdown -->
+        <div class="user-profile-menu-wrap" id="user-profile-menu-wrap">
+          <button type="button" id="user-profile-badge" class="user-identity-btn" title="Account"
+            aria-haspopup="menu" aria-expanded="false" aria-controls="user-profile-dropdown">
+            <span class="user-monogram" id="user-avatar-text">·</span>
+            <span class="user-name-label" id="user-display-name">Account</span>
+          </button>
+          <div id="user-profile-dropdown" class="user-profile-dropdown" role="menu" aria-hidden="true"></div>
+        </div>
 
         <!-- Single Primary Action in Header Only: Write -->
         <button id="btn-open-write-article" class="btn-write-primary">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20h9"></path>
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+          </svg>
           <span>Write</span>
         </button>
       </div>
@@ -91,15 +136,17 @@
 
     <!-- Wide Main Essay Column -->
     <section class="essay-column">
-      
+
       <!-- Creator Profile View (populated on route #/u/:handle) -->
       <div id="profile-view" class="profile-view" style="display:none;"></div>
 
       <!-- Explore / Discover View (populated on route #/explore) -->
       <div id="explore-view" class="explore-view" style="display:none;">
         <div style="padding-bottom:1.5rem; margin-bottom:1.5rem; border-bottom:1px solid var(--rule);">
-          <h2 style="font-family:var(--font-serif); font-size:2rem; font-weight:500; margin-bottom:0.4rem;">Explore Archive</h2>
-          <p style="color:var(--ink-muted); font-size:0.95rem;">Essays organized by inquiry, philosophy, and creative craft.</p>
+          <h2 style="font-family:var(--font-serif); font-size:2rem; font-weight:500; margin-bottom:0.4rem;">Explore
+            Archive</h2>
+          <p style="color:var(--ink-muted); font-size:0.95rem;">Essays organized by inquiry, philosophy, and creative
+            craft.</p>
         </div>
         <div class="explore-grid" id="explore-posts-grid"></div>
       </div>
@@ -114,6 +161,7 @@
       <div id="settings-view" class="settings-view" style="display:none;"></div>
 
       <!-- Messages View (populated on route #/messages) -->
+
       <div id="messages-view" class="messages-view" style="display:none;"></div>
 
       <!-- Main Publication Feed View -->
@@ -155,14 +203,20 @@
         <div id="reading-now-list">
           <article class="reading-now-item">
             <div class="reading-now-label">Long-form Reflection</div>
-            <h4 class="reading-now-title" onclick="window.readoraApp && window.readoraApp.openFullArticle('post_solitude_1')">The Architecture of Solitude</h4>
-            <p class="reading-now-excerpt">Why deep creative work demands physical boundaries and an unconnected thinking room.</p>
+            <h4 class="reading-now-title"
+              onclick="window.readoraApp && window.readoraApp.openFullArticle('post_solitude_1')">The Architecture of
+              Solitude</h4>
+            <p class="reading-now-excerpt">Why deep creative work demands physical boundaries and an unconnected
+              thinking room.</p>
             <div class="reading-now-byline">Julian Mercer · 11 min read</div>
           </article>
           <article class="reading-now-item">
             <div class="reading-now-label">Essay</div>
-            <h4 class="reading-now-title" onclick="window.readoraApp && window.readoraApp.openFullArticle('post_feed_2')">Against the Feed: In Defense of the Slow Journal</h4>
-            <p class="reading-now-excerpt">How the brevity of modern feeds trains cognitive habits away from sustained reflection.</p>
+            <h4 class="reading-now-title"
+              onclick="window.readoraApp && window.readoraApp.openFullArticle('post_feed_2')">Against the Feed: In
+              Defense of the Slow Journal</h4>
+            <p class="reading-now-excerpt">How the brevity of modern feeds trains cognitive habits away from sustained
+              reflection.</p>
             <div class="reading-now-byline">Elena Vance · 8 min read</div>
           </article>
         </div>
@@ -203,7 +257,8 @@
 
       <!-- Journal Colophon -->
       <footer class="sidebar-colophon">
-        <p>READORA is an independent journal for long-form essays, critical reflections, and slow reading across India.</p>
+        <p>READORA is an independent journal for long-form essays, critical reflections, and slow reading across India.
+        </p>
       </footer>
 
     </aside>
@@ -215,7 +270,11 @@
     <div class="reader-top-sticky">
       <div class="reader-top-inner">
         <button type="button" class="reader-back-action modal-close-btn" aria-label="Close reader">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+            stroke-linecap="round" stroke-linejoin="round">
+            <line x1="19" y1="12" x2="5" y2="12"></line>
+            <polyline points="12 19 5 12 12 5"></polyline>
+          </svg>
           <span>Return to essays</span>
         </button>
 
@@ -223,10 +282,18 @@
 
         <div class="reader-tool-actions">
           <button type="button" id="reader-btn-bookmark" class="btn-icon-quiet" title="Save to Reading List">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+            </svg>
           </button>
           <button type="button" id="reader-btn-share" class="btn-icon-quiet" title="Copy Essay Link">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="18" cy="5" r="3"></circle>
+              <circle cx="6" cy="12" r="3"></circle>
+              <circle cx="18" cy="19" r="3"></circle>
+              <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+              <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+            </svg>
           </button>
           <button type="button" class="btn-icon-quiet modal-close-btn" aria-label="Close">✕</button>
         </div>
@@ -256,12 +323,14 @@
         <div class="manuscript-body-scroll">
           <div class="manuscript-form-group">
             <label for="article-title-input" class="manuscript-label">Essay Title</label>
-            <input type="text" id="article-title-input" class="manuscript-input manuscript-title-input" placeholder="e.g. The Architecture of Solitude" required>
+            <input type="text" id="article-title-input" class="manuscript-input manuscript-title-input"
+              placeholder="e.g. The Architecture of Solitude" required>
           </div>
 
           <div class="manuscript-form-group">
             <label for="article-subtitle-input" class="manuscript-label">Subtitle / Thesis Deck</label>
-            <input type="text" id="article-subtitle-input" class="manuscript-input" placeholder="A two-line summary articulating the core philosophical inquiry...">
+            <input type="text" id="article-subtitle-input" class="manuscript-input"
+              placeholder="A two-line summary articulating the core philosophical inquiry...">
           </div>
 
           <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:1rem;" class="manuscript-form-group">
@@ -288,7 +357,8 @@
               <label for="article-cover-input" class="manuscript-label">Author Cover (Optional)</label>
               <div style="display:flex; gap:0.5rem; align-items:center;">
                 <input type="url" id="article-cover-input" class="manuscript-input" placeholder="URL or upload">
-                <label class="btn-secondary-quiet" style="cursor:pointer; white-space:nowrap; padding:0.6rem 0.8rem;" title="Upload image from device">
+                <label class="btn-secondary-quiet" style="cursor:pointer; white-space:nowrap; padding:0.6rem 0.8rem;"
+                  title="Upload image from device">
                   <span>Upload</span>
                   <input type="file" id="article-cover-file-input" accept="image/*" style="display:none;">
                 </label>
@@ -298,25 +368,35 @@
 
           <div class="manuscript-form-group">
             <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.35rem;">
-              <label for="article-body-input" class="manuscript-label" style="margin:0;">Essay Prose (Rich Markdown)</label>
+              <label for="article-body-input" class="manuscript-label" style="margin:0;">Essay Prose (Rich
+                Markdown)</label>
               <div class="editor-formatting-toolbar" style="display:flex; gap:0.4rem;">
-                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="h2" title="Heading 2" style="font-weight:600; padding:2px 6px;">H2</button>
-                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="h3" title="Heading 3" style="font-weight:600; padding:2px 6px;">H3</button>
-                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="bold" title="Bold" style="font-weight:700; padding:2px 6px;">B</button>
-                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="italic" title="Italic" style="font-style:italic; padding:2px 6px;">I</button>
-                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="quote" title="Blockquote" style="padding:2px 6px;">“ ”</button>
-                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="link" title="Insert Link" style="padding:2px 6px;">🔗</button>
+                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="h2" title="Heading 2"
+                  style="font-weight:600; padding:2px 6px;">H2</button>
+                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="h3" title="Heading 3"
+                  style="font-weight:600; padding:2px 6px;">H3</button>
+                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="bold" title="Bold"
+                  style="font-weight:700; padding:2px 6px;">B</button>
+                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="italic" title="Italic"
+                  style="font-style:italic; padding:2px 6px;">I</button>
+                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="quote" title="Blockquote"
+                  style="padding:2px 6px;">“ ”</button>
+                <button type="button" class="btn-icon-quiet btn-format-cmd" data-format="link" title="Insert Link"
+                  style="padding:2px 6px;">🔗</button>
               </div>
             </div>
-            <textarea id="article-body-input" class="manuscript-input manuscript-textarea" placeholder="Begin your essay here. Structure thoughts with headings (##), reflections, and quotations (>)..." required></textarea>
+            <textarea id="article-body-input" class="manuscript-input manuscript-textarea"
+              placeholder="Begin your essay here. Structure thoughts with headings (##), reflections, and quotations (>)..."
+              required></textarea>
           </div>
         </div>
 
         <div class="manuscript-footer">
           <div class="editor-meta-stats manuscript-word-count">
-            <span id="article-word-count" class="tabular-nums">0 words</span> · 
+            <span id="article-word-count" class="tabular-nums">0 words</span> ·
             <span id="article-read-time" class="tabular-nums">~1 min read</span>
-            <span id="draft-status-indicator" style="font-size:0.8rem; color:var(--ink-muted); margin-left:0.75rem;"></span>
+            <span id="draft-status-indicator"
+              style="font-size:0.8rem; color:var(--ink-muted); margin-left:0.75rem;"></span>
           </div>
 
           <div class="manuscript-actions-right">
@@ -329,22 +409,81 @@
     </div>
   </div>
 
-  <!-- AI Reader Assistant Docked Panel (Does NOT float or overlap reading prose) -->
-  <aside id="ai-chat-panel" class="ai-docked-panel" aria-label="Readora AI Reader Assistant">
-    <div class="ai-panel-header">
-      <div class="ai-panel-title">Readora AI Assistant</div>
-      <button type="button" id="btn-close-ai-panel" class="btn-icon-quiet" aria-label="Close assistant">✕</button>
-    </div>
+  <!-- AI Writing & Reading Companion (Floating Trigger + Panel) -->
+  <div id="readora-ai-trigger-wrap" class="readora-ai-trigger-wrap">
+    <span class="readora-ai-tooltip" role="tooltip">Ask Readora AI</span>
+    <button type="button" id="btn-toggle-ai-panel" class="readora-ai-fab" aria-label="Ask Readora AI"
+      aria-expanded="false" aria-controls="ai-chat-panel">
+      <svg class="readora-ai-fab-icon" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3l1.9 4.7L18.6 9.6l-4.7 1.9L12 16.2l-1.9-4.7L5.4 9.6l4.7-1.9L12 3z"></path>
+        <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"></path>
+      </svg>
+    </button>
+  </div>
 
-    <div class="ai-messages-scroll" id="ai-chat-messages">
-      <div class="ai-bubble ai-bubble-bot">
-        <span>Greetings. I am your reading companion on Readora. Ask me to synthesize an essay, suggest related philosophical inquiries, or critique a draft.</span>
+  <aside id="ai-chat-panel" class="ai-docked-panel" aria-label="Readora AI" aria-hidden="true">
+    <div class="ai-panel-header">
+      <div class="readora-ai-brand">
+        <div class="readora-ai-avatar" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l1.9 4.7L18.6 9.6l-4.7 1.9L12 16.2l-1.9-4.7L5.4 9.6l4.7-1.9L12 3z"></path>
+          </svg>
+        </div>
+        <div class="readora-ai-title-group">
+          <div class="ai-panel-title">Readora AI</div>
+          <div class="readora-ai-status">
+            <span class="readora-ai-status-dot" aria-hidden="true"></span>
+            <span>Reading &amp; writing companion</span>
+          </div>
+        </div>
+      </div>
+      <div class="readora-ai-controls">
+        <button type="button" id="btn-minimize-ai-panel" class="readora-ai-icon-btn" title="Minimize"
+          aria-label="Minimize Readora AI">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="5" y1="12" x2="19" y2="12"></line>
+          </svg>
+        </button>
+        <button type="button" id="btn-close-ai-panel" class="readora-ai-icon-btn" title="Close"
+          aria-label="Close Readora AI">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
     </div>
 
+    <div class="ai-messages-scroll" id="ai-chat-messages" role="log" aria-live="polite">
+      <div class="ai-bubble ai-bubble-bot">
+        <span>Welcome to Readora AI. Ask me to summarize an essay, explore key themes, or refine a draft.</span>
+      </div>
+    </div>
+
+    <div class="readora-ai-chips" id="readora-ai-chips" aria-label="Suggested prompts">
+      <button type="button" class="readora-ai-chip" data-prompt="Summarize this essay's core argument">Summarize</button>
+      <button type="button" class="readora-ai-chip" data-prompt="Explore the central themes and literary style">Explore themes</button>
+      <button type="button" class="readora-ai-chip" data-prompt="Help me brainstorm an opening paragraph">Draft intro</button>
+    </div>
+
     <div class="ai-input-dock">
-      <input type="text" id="ai-chat-input" class="ai-input-field" placeholder="Ask about this essay or inquiry...">
-      <button type="button" id="btn-send-ai-chat" class="btn-write-primary" style="padding:0.45rem 0.75rem;">Send</button>
+      <div class="readora-ai-input-box">
+        <textarea id="ai-chat-input" class="ai-input-field" rows="1"
+          placeholder="Ask anything or start writing..." aria-label="Message Readora AI"></textarea>
+        <button type="button" id="btn-send-ai-chat" class="readora-ai-send-btn" title="Send message"
+          aria-label="Send message" disabled>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="22" y1="2" x2="11" y2="13"></line>
+            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
+          </svg>
+        </button>
+      </div>
+      <div class="readora-ai-hint">Enter to send · Shift+Enter for new line</div>
     </div>
   </aside>
 
@@ -354,7 +493,8 @@
       <div class="manuscript-header">
         <h3 class="manuscript-title">Notifications</h3>
         <div style="display:flex; gap:0.5rem; align-items:center;">
-          <button type="button" id="btn-mark-all-read" class="btn-icon-quiet" style="font-size:0.8rem; padding:0.3rem 0.6rem; border:1px solid var(--rule);">Mark all read</button>
+          <button type="button" id="btn-mark-all-read" class="btn-icon-quiet"
+            style="font-size:0.8rem; padding:0.3rem 0.6rem; border:1px solid var(--rule);">Mark all read</button>
           <button type="button" class="btn-icon-quiet modal-close-btn" aria-label="Close notifications">✕</button>
         </div>
       </div>
@@ -372,28 +512,47 @@
   <!-- Mobile Bottom Navigation Bar (Mobile-first, strictly zero horizontal scrolling at 375px) -->
   <nav class="mobile-bottom-bar" id="mobile-bottom-nav">
     <a href="#/" class="mobile-nav-btn active" id="mob-nav-home" title="Essays">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+      </svg>
       <span>Essays</span>
     </a>
     <a href="#/explore" class="mobile-nav-btn" id="mob-nav-explore" title="Topics">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <circle cx="11" cy="11" r="8"></circle>
+        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+      </svg>
       <span>Explore</span>
     </a>
     <button type="button" class="mobile-nav-btn" id="mob-nav-write" title="Write">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M12 20h9"></path>
+        <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+      </svg>
       <span>Write</span>
     </button>
     <a href="#/saved" class="mobile-nav-btn" id="mob-nav-saved" title="Saved">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+      </svg>
       <span>Saved</span>
     </a>
     <a href="#/messages" class="mobile-nav-btn" id="mob-nav-messages" title="Messages" style="position:relative;">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
-      <span id="mob-msg-badge" style="display:none; position:absolute; top:4px; right:12px; background:var(--accent); color:#fff; font-size:0.6rem; padding:0 4px; border-radius:8px; font-weight:600;">0</span>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path
+          d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z">
+        </path>
+      </svg>
+      <span id="mob-msg-badge"
+        style="display:none; position:absolute; top:4px; right:12px; background:var(--accent); color:#fff; font-size:0.6rem; padding:0 4px; border-radius:8px; font-weight:600;">0</span>
       <span>Messages</span>
     </a>
     <a href="#/profile" class="mobile-nav-btn" id="mob-nav-profile" title="Profile">
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+        <circle cx="12" cy="7" r="4"></circle>
+      </svg>
       <span>Profile</span>
     </a>
   </nav>
@@ -405,29 +564,36 @@
         <h3 id="call-title" class="manuscript-title">Readora Call</h3>
       </div>
       <div style="padding:1.5rem 1rem;">
-        <div id="call-user-avatar" class="user-monogram" style="width:72px; height:72px; font-size:1.8rem; margin:0 auto 1rem; border-radius:var(--radius-sm); border:1px solid var(--rule); display:flex; align-items:center; justify-content:center; background:var(--bg-paper-subtle); color:var(--accent);">
+        <div id="call-user-avatar" class="user-monogram"
+          style="width:72px; height:72px; font-size:1.8rem; margin:0 auto 1rem; border-radius:var(--radius-sm); border:1px solid var(--rule); display:flex; align-items:center; justify-content:center; background:var(--bg-paper-subtle); color:var(--accent);">
           RD
         </div>
         <div id="call-status-text" style="font-size:1.1rem; font-family:var(--font-serif); margin-bottom:0.4rem;">
           Connecting...
         </div>
-        <div id="call-duration-text" style="font-size:0.85rem; color:var(--ink-muted); margin-bottom:1.5rem;" class="tabular-nums">
+        <div id="call-duration-text" style="font-size:0.85rem; color:var(--ink-muted); margin-bottom:1.5rem;"
+          class="tabular-nums">
           00:00
         </div>
-        <div id="call-video-container" style="display:none; width:100%; height:200px; background:#000; margin-bottom:1rem; border-radius:var(--radius-sm); overflow:hidden;">
-          <video id="call-local-video" autoplay playsinline muted style="width:100%; height:100%; object-fit:cover;"></video>
+        <div id="call-video-container"
+          style="display:none; width:100%; height:200px; background:#000; margin-bottom:1rem; border-radius:var(--radius-sm); overflow:hidden;">
+          <video id="call-local-video" autoplay playsinline muted
+            style="width:100%; height:100%; object-fit:cover;"></video>
         </div>
         <p style="font-size:0.75rem; color:var(--ink-muted); margin-bottom:1.5rem; line-height:1.4;">
           This call is end-to-end connected and is never recorded.
         </p>
         <div style="display:flex; justify-content:center; gap:1rem; align-items:center;">
-          <button type="button" id="btn-call-mute" class="btn-icon-quiet" style="padding:0.6rem 1rem; border:1px solid var(--rule); font-size:0.85rem;">
+          <button type="button" id="btn-call-mute" class="btn-icon-quiet"
+            style="padding:0.6rem 1rem; border:1px solid var(--rule); font-size:0.85rem;">
             🎤 Mute
           </button>
-          <button type="button" id="btn-call-video" class="btn-icon-quiet" style="padding:0.6rem 1rem; border:1px solid var(--rule); font-size:0.85rem;">
+          <button type="button" id="btn-call-video" class="btn-icon-quiet"
+            style="padding:0.6rem 1rem; border:1px solid var(--rule); font-size:0.85rem;">
             📷 Camera
           </button>
-          <button type="button" id="btn-call-end" class="btn-write-primary" style="background:var(--accent); padding:0.6rem 1.2rem; font-size:0.85rem;">
+          <button type="button" id="btn-call-end" class="btn-write-primary"
+            style="background:var(--accent); padding:0.6rem 1.2rem; font-size:0.85rem;">
             End Call
           </button>
         </div>
@@ -436,7 +602,8 @@
   </div>
 
   <!-- Core Application Script -->
-  <script src="app.js" defer></script>
+  <script src="app.js?v=4" defer></script>
 
 </body>
+
 </html>

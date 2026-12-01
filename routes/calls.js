@@ -4,9 +4,31 @@ const { AccessToken } = require('livekit-server-sdk');
 const { db } = require('../db/database');
 const { authMiddleware } = require('../middleware/authMiddleware');
 
-const LIVEKIT_API_KEY = process.env.LIVEKIT_API_KEY || 'readora_livekit_key';
-const LIVEKIT_API_SECRET = process.env.LIVEKIT_API_SECRET || 'readora_livekit_secret_32_characters_long_key';
-const LIVEKIT_URL = process.env.LIVEKIT_URL || 'wss://readora.livekit.cloud';
+const isProd = process.env.NODE_ENV === 'production';
+const DEV_FALLBACK_KEY = 'readora_livekit_key';
+const DEV_FALLBACK_SECRET = 'readora_livekit_secret_32_characters_long_key';
+const DEV_FALLBACK_URL = 'wss://readora.livekit.cloud';
+
+function getLiveKitConfig() {
+  const apiKey = (process.env.LIVEKIT_API_KEY || '').trim();
+  const apiSecret = (process.env.LIVEKIT_API_SECRET || '').trim();
+  const livekitUrl = (process.env.LIVEKIT_URL || '').trim();
+
+  if (isProd) {
+    if (!apiKey || !apiSecret || apiKey === DEV_FALLBACK_KEY || apiSecret === DEV_FALLBACK_SECRET) {
+      return { configured: false, error: 'LiveKit calling service is not configured for production. Valid LIVEKIT_API_KEY and LIVEKIT_API_SECRET are required.' };
+    }
+    return { configured: true, apiKey, apiSecret, livekitUrl: livekitUrl || DEV_FALLBACK_URL };
+  }
+
+  // Local development / testing fallback
+  return {
+    configured: true,
+    apiKey: apiKey || DEV_FALLBACK_KEY,
+    apiSecret: apiSecret || DEV_FALLBACK_SECRET,
+    livekitUrl: livekitUrl || DEV_FALLBACK_URL
+  };
+}
 
 // Rate limiting: max 10 calls per 10 minutes
 const callAttempts = new Map();
@@ -69,9 +91,18 @@ router.post('/token', authMiddleware, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Target user not found.' });
     }
 
-    // 3. Generate scoped LiveKit AccessToken with 10 min (600s) TTL
+    // 3. Verify LiveKit configuration
+    const livekit = getLiveKitConfig();
+    if (!livekit.configured) {
+      return res.status(503).json({
+        success: false,
+        message: livekit.error
+      });
+    }
+
+    // Generate scoped LiveKit AccessToken with 10 min (600s) TTL
     const room = roomName || `call_${[callerId, targetUserId].sort().join('_')}_${Date.now()}`;
-    const token = new AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET, {
+    const token = new AccessToken(livekit.apiKey, livekit.apiSecret, {
       identity: req.user.handle || req.user.id,
       name: req.user.name,
       ttl: 600 // 10 minutes
@@ -91,7 +122,7 @@ router.post('/token', authMiddleware, async (req, res) => {
     const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     await db.runAsync(`
       INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, message, payload, is_read, created_at)
-      VALUES (?, ?, ?, ?, ?, 'call_incoming', ?, ?, 0, datetime('now'))
+      VALUES (?, ?, ?, ?, ?, 'call_incoming', ?, ?, 0, CURRENT_TIMESTAMP)
     `, [
       notifId,
       targetUserId,
@@ -111,7 +142,7 @@ router.post('/token', authMiddleware, async (req, res) => {
       success: true,
       token: jwtToken,
       room,
-      livekitUrl: LIVEKIT_URL,
+      livekitUrl: livekit.livekitUrl,
       caller: { id: req.user.id, name: req.user.name, handle: req.user.handle },
       target: { id: targetUser.id, name: targetUser.name, handle: targetUser.handle }
     });
@@ -134,7 +165,7 @@ router.post('/missed', authMiddleware, async (req, res) => {
     const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     await db.runAsync(`
       INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, message, payload, is_read, created_at)
-      VALUES (?, ?, ?, ?, ?, 'call_missed', ?, ?, 0, datetime('now'))
+      VALUES (?, ?, ?, ?, ?, 'call_missed', ?, ?, 0, CURRENT_TIMESTAMP)
     `, [
       notifId,
       targetUserId,

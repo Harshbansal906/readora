@@ -6,11 +6,24 @@ const { optionalAuthMiddleware, authMiddleware } = require('../middleware/authMi
 
 const DEFAULT_COVER = 'https://images.unsplash.com/photo-1499750310107-5fef28a66643?q=80&w=800&auto=format&fit=crop';
 
-// "5 min ago", "3 h ago", "2 d ago" ... from SQLite's UTC timestamp ("YYYY-MM-DD HH:MM:SS")
+// Cross-DB UTC timestamp parser (handles PG Date objects, ISO strings, and SQLite CURRENT_TIMESTAMP)
+function parseUtcDate(createdAt) {
+  if (!createdAt) return null;
+  if (createdAt instanceof Date) return isNaN(createdAt.getTime()) ? null : createdAt;
+  const raw = String(createdAt).trim();
+  if (!raw) return null;
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    const d = new Date(raw);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const isoLike = new Date(raw.replace(' ', 'T') + 'Z');
+  return isNaN(isoLike.getTime()) ? new Date(raw) : isoLike;
+}
+
+// "5 min ago", "3 h ago", "2 d ago" ... from SQLite UTC text or PostgreSQL Date
 function timeAgo(createdAt) {
-  if (!createdAt) return 'Recently';
-  const d = new Date(String(createdAt).replace(' ', 'T') + (String(createdAt).includes('Z') ? '' : 'Z'));
-  if (isNaN(d.getTime())) return 'Recently';
+  const d = parseUtcDate(createdAt);
+  if (!d || isNaN(d.getTime())) return 'Recently';
   const sec = Math.floor((Date.now() - d.getTime()) / 1000);
   if (sec < 60) return 'Just now';
   if (sec < 3600) return Math.floor(sec / 60) + ' min ago';
@@ -35,12 +48,13 @@ async function formatPosts(rawPosts, currentUserId) {
     const marks = part.map(() => '?').join(',');
 
     const comments = await db.allAsync(
-      `SELECT id, post_id, author_name as author, text, created_at FROM comments WHERE post_id IN (${marks}) ORDER BY created_at ASC`,
+      `SELECT id, post_id, user_id, author_name as author, text, created_at FROM comments WHERE post_id IN (${marks}) ORDER BY created_at ASC`,
       part
     );
     (comments || []).forEach((c) => {
       (commentsByPost[c.post_id] = commentsByPost[c.post_id] || []).push({
         id: c.id,
+        user_id: c.user_id || null,
         author: c.author,
         text: c.text,
         created_at: c.created_at
@@ -219,7 +233,7 @@ router.get(['/user/:handle', '/profile/:handle'], optionalAuthMiddleware, async 
     if (!handle.startsWith('@')) handle = '@' + handle;
 
     const user = await db.getAsync(
-      `SELECT id, name, handle, avatar, avatar_url, bio, created_at FROM users WHERE LOWER(handle) = ? OR id = ? OR LOWER(handle) = ?`,
+      `SELECT id, name, handle, avatar, avatar_url, bio, website, created_at FROM users WHERE LOWER(handle) = ? OR id = ? OR LOWER(handle) = ?`,
       [handle, rawParam, '@' + rawParam.toLowerCase().replace(/^@/, '')]
     );
     if (!user) {
@@ -253,14 +267,15 @@ router.get(['/user/:handle', '/profile/:handle'], optionalAuthMiddleware, async 
         avatar: user.avatar || (user.name || 'CR').substring(0, 2).toUpperCase(),
         avatar_url: user.avatar_url || null,
         bio: user.bio || '',
+        website: user.website || '',
         joinedAt: user.created_at,
         isMe: !!currentUserId && currentUserId === user.id,
         isFollowing,
         stats: {
-          thoughts: thoughts ? thoughts.count : 0,
-          articles: articles ? articles.count : 0,
-          followers: followers ? followers.count : 0,
-          following: following ? following.count : 0
+          thoughts: thoughts ? Number(thoughts.count) : 0,
+          articles: articles ? Number(articles.count) : 0,
+          followers: followers ? Number(followers.count) : 0,
+          following: following ? Number(following.count) : 0
         }
       },
       posts: userPosts
@@ -388,11 +403,13 @@ router.post('/article', authMiddleware, async (req, res) => {
       lang
     ]);
 
-    // Keep FTS search index synchronized
-    await db.runAsync(`
-      INSERT INTO posts_fts (rowid, title, content, author_name, category)
-      VALUES ((SELECT last_insert_rowid()), ?, ?, ?, ?)
-    `, [title.trim(), content.trim(), author.name, category || 'Philosophy']).catch(() => {});
+    // Keep SQLite FTS search index synchronized
+    if (!db.isPostgres) {
+      await db.runAsync(`
+        INSERT INTO posts_fts (rowid, title, content, author_name, category)
+        VALUES ((SELECT last_insert_rowid()), ?, ?, ?, ?)
+      `, [title.trim(), content.trim(), author.name, category || 'Philosophy']).catch(() => {});
+    }
 
     // Clear any saved draft for this user upon publication
     await db.runAsync(`DELETE FROM drafts WHERE user_id = ?`, [author.id]).catch(() => {});
@@ -610,12 +627,16 @@ router.post('/:id/like', authMiddleware, async (req, res) => {
 
     if (existingLike) {
       await db.runAsync(`DELETE FROM likes WHERE user_id = ? AND post_id = ?`, [userId, postId]);
-      await db.runAsync(`UPDATE posts SET likes_count = MAX(0, likes_count - 1) WHERE id = ?`, [postId]);
+      await db.runAsync(
+        `UPDATE posts SET likes_count = CASE WHEN COALESCE(likes_count, 0) > 1 THEN likes_count - 1 ELSE 0 END WHERE id = ?`,
+        [postId]
+      );
       const updated = await db.getAsync(`SELECT likes_count FROM posts WHERE id = ?`, [postId]);
-      return res.json({ success: true, liked: false, likes: updated ? updated.likes_count : 0 });
+      return res.json({ success: true, liked: false, likes: updated ? Number(updated.likes_count || 0) : 0 });
     } else {
-      await db.runAsync(`INSERT INTO likes (id, user_id, post_id) VALUES (?, ?, ?)`, ['like_' + Date.now(), userId, postId]);
-      await db.runAsync(`UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?`, [postId]);
+      const likeId = `like_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      await db.runAsync(`INSERT INTO likes (id, user_id, post_id) VALUES (?, ?, ?)`, [likeId, userId, postId]);
+      await db.runAsync(`UPDATE posts SET likes_count = COALESCE(likes_count, 0) + 1 WHERE id = ?`, [postId]);
       
       // Notify post author if different user
       if (post.author_id && post.author_id !== userId) {
@@ -623,7 +644,7 @@ router.post('/:id/like', authMiddleware, async (req, res) => {
           INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, post_id, message)
           VALUES (?, ?, ?, ?, ?, 'like', ?, ?)
         `, [
-          'notif_' + Date.now(),
+          `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
           post.author_id,
           userId,
           req.user.name,
@@ -634,7 +655,7 @@ router.post('/:id/like', authMiddleware, async (req, res) => {
       }
 
       const updated = await db.getAsync(`SELECT likes_count FROM posts WHERE id = ?`, [postId]);
-      return res.json({ success: true, liked: true, likes: updated ? updated.likes_count : 1 });
+      return res.json({ success: true, liked: true, likes: updated ? Number(updated.likes_count || 0) : 1 });
     }
   } catch (error) {
     console.error('Like toggle error:', error);
@@ -657,14 +678,18 @@ router.post('/:id/bookmark', authMiddleware, async (req, res) => {
 
     if (existingBookmark) {
       await db.runAsync(`DELETE FROM bookmarks WHERE user_id = ? AND post_id = ?`, [userId, postId]);
-      await db.runAsync(`UPDATE posts SET bookmarks_count = MAX(0, bookmarks_count - 1) WHERE id = ?`, [postId]);
+      await db.runAsync(
+        `UPDATE posts SET bookmarks_count = CASE WHEN COALESCE(bookmarks_count, 0) > 1 THEN bookmarks_count - 1 ELSE 0 END WHERE id = ?`,
+        [postId]
+      );
       const updated = await db.getAsync(`SELECT bookmarks_count FROM posts WHERE id = ?`, [postId]);
-      return res.json({ success: true, bookmarked: false, saved: false, bookmarks: updated ? updated.bookmarks_count : 0 });
+      return res.json({ success: true, bookmarked: false, saved: false, bookmarks: updated ? Number(updated.bookmarks_count || 0) : 0 });
     } else {
-      await db.runAsync(`INSERT INTO bookmarks (id, user_id, post_id) VALUES (?, ?, ?)`, ['bm_' + Date.now(), userId, postId]);
-      await db.runAsync(`UPDATE posts SET bookmarks_count = bookmarks_count + 1 WHERE id = ?`, [postId]);
+      const bmId = `bm_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      await db.runAsync(`INSERT INTO bookmarks (id, user_id, post_id) VALUES (?, ?, ?)`, [bmId, userId, postId]);
+      await db.runAsync(`UPDATE posts SET bookmarks_count = COALESCE(bookmarks_count, 0) + 1 WHERE id = ?`, [postId]);
       const updated = await db.getAsync(`SELECT bookmarks_count FROM posts WHERE id = ?`, [postId]);
-      return res.json({ success: true, bookmarked: true, saved: true, bookmarks: updated ? updated.bookmarks_count : 1 });
+      return res.json({ success: true, bookmarked: true, saved: true, bookmarks: updated ? Number(updated.bookmarks_count || 0) : 1 });
     }
   } catch (error) {
     console.error('Bookmark toggle error:', error);
@@ -687,7 +712,7 @@ router.post('/:id/comment', authMiddleware, async (req, res) => {
       return res.status(404).json({ success: false, message: 'Post not found.' });
     }
 
-    const commentId = 'cmt_' + Date.now();
+    const commentId = `cmt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const user_id = req.user.id;
     const u = await db.getAsync(`SELECT name FROM users WHERE id = ?`, [user_id]);
     const author_name = u ? u.name : req.user.name;
@@ -703,7 +728,7 @@ router.post('/:id/comment', authMiddleware, async (req, res) => {
         INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, post_id, message)
         VALUES (?, ?, ?, ?, ?, 'comment', ?, ?)
       `, [
-        'notif_' + Date.now(),
+        `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
         post.author_id,
         user_id,
         author_name,
@@ -718,6 +743,7 @@ router.post('/:id/comment', authMiddleware, async (req, res) => {
       message: 'Comment added!',
       comment: {
         id: commentId,
+        user_id,
         author: author_name,
         text: text.trim(),
         created_at: new Date().toISOString()
@@ -821,11 +847,11 @@ router.get('/featured-creators', optionalAuthMiddleware, async (req, res) => {
         id: u.id,
         name: u.name,
         handle: u.handle,
-        avatar: u.avatar || u.name.substring(0, 2).toUpperCase(),
+        avatar: u.avatar || (u.name || 'CR').substring(0, 2).toUpperCase(),
         avatar_url: u.avatar_url || null,
         bio: u.bio,
-        followers: u.followers || 0,
-        postsCount: u.posts_count || 0,
+        followers: Number(u.followers || 0),
+        postsCount: Number(u.posts_count || 0),
         isFollowing
       };
     }));
@@ -1057,25 +1083,26 @@ router.get('/dashboard', authMiddleware, async (req, res) => {
       GROUP BY category
     `, [userId]);
 
-    // 7. Last 7 days daily view activity
+    // 7. Last 7 days daily view activity (cross-DB SQLite + PostgreSQL)
+    const sevenDaysAgoExpr = db.isPostgres ? "CURRENT_DATE - INTERVAL '7 days'" : "DATE('now', '-7 days')";
     const dailyViews = await db.allAsync(`
       SELECT DATE(created_at) as day, COUNT(*) as views
       FROM article_views
       WHERE post_id IN (SELECT id FROM posts WHERE author_id = ?)
-        AND created_at >= DATE('now', '-7 days')
+        AND created_at >= ${sevenDaysAgoExpr}
       GROUP BY DATE(created_at)
       ORDER BY day ASC
     `, [userId]);
 
     const overview = {
-      totalArticles: statsRow ? statsRow.totalArticles : 0,
-      totalThoughts: statsRow ? statsRow.totalThoughts : 0,
+      totalArticles: statsRow ? Number(statsRow.totalArticles ?? statsRow.totalarticles ?? 0) : 0,
+      totalThoughts: statsRow ? Number(statsRow.totalThoughts ?? statsRow.totalthoughts ?? 0) : 0,
       totalDrafts: draft ? 1 : 0,
-      totalLikes: statsRow ? statsRow.totalLikes : 0,
-      totalViews: statsRow ? statsRow.totalViews : 0,
-      totalComments: commentsRow ? commentsRow.totalComments : 0,
-      followersCount: followersRow ? followersRow.followersCount : 0,
-      followingCount: followingRow ? followingRow.followingCount : 0
+      totalLikes: statsRow ? Number(statsRow.totalLikes ?? statsRow.totallikes ?? 0) : 0,
+      totalViews: statsRow ? Number(statsRow.totalViews ?? statsRow.totalviews ?? 0) : 0,
+      totalComments: commentsRow ? Number(commentsRow.totalComments ?? commentsRow.totalcomments ?? 0) : 0,
+      followersCount: followersRow ? Number(followersRow.followersCount ?? followersRow.followerscount ?? 0) : 0,
+      followingCount: followingRow ? Number(followingRow.followingCount ?? followingRow.followingcount ?? 0) : 0
     };
 
     res.json({
@@ -1121,7 +1148,7 @@ router.get(['/notifications', '/notifications/list'], authMiddleware, async (req
 
     res.json({
       success: true,
-      unreadCount: unreadCountRow ? unreadCountRow.count : 0,
+      unreadCount: unreadCountRow ? Number(unreadCountRow.count) : 0,
       notifications: list || []
     });
   } catch (error) {
@@ -1134,7 +1161,7 @@ router.get(['/notifications', '/notifications/list'], authMiddleware, async (req
 router.post(['/notifications/read-all', '/notifications/mark-read'], authMiddleware, async (req, res) => {
   try {
     await db.runAsync(`
-      UPDATE notifications SET is_read = 1 WHERE user_id = ?
+      UPDATE notifications SET read_at = CURRENT_TIMESTAMP, is_read = 1 WHERE user_id = ?
     `, [req.user.id]);
 
     res.json({ success: true, message: 'Notifications marked as read.' });

@@ -6,7 +6,9 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "node test/test_runner.js && node test/test_phase_suite.js && node test/test_messages_suite.js",
+    "test": "node test/test_runner.js && node test/test_phase_suite.js && node test/test_messages_suite.js && node test/test_google_auth_suite.js && node test/test_phase1_persistence.js",
+    "test:phase1": "node test/test_phase1_persistence.js",
+    "test:auth": "node test/test_google_auth_suite.js",
     "test:phases": "node test/test_phase_suite.js",
     "test:messages": "node test/test_messages_suite.js",
     "test:antigravity": "py -3.12 test/test_antigravity_bridge.py",
@@ -34,6 +36,7 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "express-rate-limit": "^8.7.4",
+    "google-auth-library": "^11.3.4",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
     "livekit-server-sdk": "^2.19.3",

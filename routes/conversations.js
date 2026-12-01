@@ -184,7 +184,7 @@ router.post('/:userId', authMiddleware, async (req, res) => {
       const convId = `conv_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
       await db.runAsync(`
         INSERT INTO conversations (id, user_low_id, user_high_id, created_at, last_message_at)
-        VALUES (?, ?, ?, datetime('now'), datetime('now'))
+        VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       `, [convId, lowId, highId]);
 
       conv = await db.getAsync(`SELECT * FROM conversations WHERE id = ?`, [convId]);
@@ -361,17 +361,18 @@ router.post('/:id/messages', authMiddleware, async (req, res) => {
 
     // Notification rule: at most one "message_received" notification per conversation per hour
     try {
+      const recentCutoffExpr = db.isPostgres ? "NOW() - INTERVAL '1 hour'" : "datetime('now', '-1 hour')";
       const recentNotif = await db.getAsync(`
         SELECT id FROM notifications 
         WHERE user_id = ? AND type = 'message_received' AND post_id = ?
-        AND created_at > datetime('now', '-1 hour')
+        AND created_at > ${recentCutoffExpr}
       `, [otherUserId, convId]);
 
       if (!recentNotif) {
         const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
         await db.runAsync(`
           INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, post_id, message, is_read, created_at)
-          VALUES (?, ?, ?, ?, ?, 'message_received', ?, ?, 0, datetime('now'))
+          VALUES (?, ?, ?, ?, ?, 'message_received', ?, ?, 0, CURRENT_TIMESTAMP)
         `, [
           notifId,
           otherUserId,

@@ -3,11 +3,24 @@ const router = express.Router();
 const { db } = require('../db/database');
 const { authMiddleware } = require('../middleware/authMiddleware');
 
+// Cross-database UTC parser (supports PostgreSQL Date objects, ISO strings, and SQLite CURRENT_TIMESTAMP strings)
+function parseUtcDate(createdAt) {
+  if (!createdAt) return null;
+  if (createdAt instanceof Date) return isNaN(createdAt.getTime()) ? null : createdAt;
+  const raw = String(createdAt).trim();
+  if (!raw) return null;
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    const d = new Date(raw);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const isoLike = new Date(raw.replace(' ', 'T') + 'Z');
+  return isNaN(isoLike.getTime()) ? new Date(raw) : isoLike;
+}
+
 // Grouping helper based on timestamp
 function categorizeNotification(createdAt) {
-  if (!createdAt) return 'earlier';
-  const d = new Date(String(createdAt).replace(' ', 'T') + (String(createdAt).includes('Z') ? '' : 'Z'));
-  if (isNaN(d.getTime())) return 'earlier';
+  const d = parseUtcDate(createdAt);
+  if (!d || isNaN(d.getTime())) return 'earlier';
 
   const now = new Date();
   const diffMs = now.getTime() - d.getTime();
@@ -87,7 +100,7 @@ router.get('/unread-count', authMiddleware, async (req, res) => {
       WHERE user_id = ? AND (read_at IS NULL AND (is_read = 0 OR is_read IS NULL))
     `, [userId]);
 
-    res.json({ success: true, count: row ? row.count : 0 });
+    res.json({ success: true, count: row ? Number(row.count) : 0 });
   } catch (error) {
     console.error('Unread count error:', error);
     res.status(500).json({ success: false, message: 'Failed to fetch unread count.' });
@@ -100,7 +113,7 @@ router.post(['/mark-read', '/read-all'], authMiddleware, async (req, res) => {
     const userId = req.user.id;
     await db.runAsync(`
       UPDATE notifications 
-      SET read_at = datetime('now'), is_read = 1 
+      SET read_at = CURRENT_TIMESTAMP, is_read = 1 
       WHERE user_id = ?
     `, [userId]);
 

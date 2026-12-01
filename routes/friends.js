@@ -113,14 +113,14 @@ router.post('/request', authMiddleware, async (req, res) => {
     // Insert pending request
     await db.runAsync(`
       INSERT INTO friendships (requester_id, addressee_id, status, created_at)
-      VALUES (?, ?, 'pending', datetime('now'))
+      VALUES (?, ?, 'pending', CURRENT_TIMESTAMP)
     `, [requesterId, targetUserId]);
 
     // Create notification
     const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     await db.runAsync(`
       INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, message, payload, is_read, created_at)
-      VALUES (?, ?, ?, ?, ?, 'friend_request', ?, ?, 0, datetime('now'))
+      VALUES (?, ?, ?, ?, ?, 'friend_request', ?, ?, 0, CURRENT_TIMESTAMP)
     `, [notifId, targetUserId, requesterId, req.user.name, req.user.avatar || 'RD', `${req.user.name} sent you a friend request.`, JSON.stringify({ message: `${req.user.name} sent you a friend request.` })]);
 
     res.json({ success: true, message: 'Friend request sent.', status: 'pending_outgoing' });
@@ -156,7 +156,7 @@ router.post('/accept', authMiddleware, async (req, res) => {
     const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     await db.runAsync(`
       INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, message, payload, is_read, created_at)
-      VALUES (?, ?, ?, ?, ?, 'friend_accept', ?, ?, 0, datetime('now'))
+      VALUES (?, ?, ?, ?, ?, 'friend_accept', ?, ?, 0, CURRENT_TIMESTAMP)
     `, [notifId, requesterId, addresseeId, req.user.name, req.user.avatar || 'RD', `${req.user.name} accepted your friend request.`, JSON.stringify({ message: `${req.user.name} accepted your friend request.` })]);
 
     res.json({ success: true, message: 'Friend request accepted!', status: 'friends' });

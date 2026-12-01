@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Choose your READORA username and display name.">
+  <title>READORA | Complete Your Profile</title>
+  <link rel="icon" type="image/jpeg" href="assets/readora-3d-logo.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="auth.css">
+</head>
+<body>
+  <main class="auth-shell">
+    <section class="auth-card" aria-labelledby="onboarding-heading">
+      <a href="/" class="auth-brand-link" title="READORA">
+        <img src="assets/readora-3d-logo.jpg" alt="READORA logo" class="auth-brand-logo">
+        <span class="auth-brand-name">READORA</span>
+      </a>
+
+      <h1 id="onboarding-heading" class="auth-heading">Complete your profile</h1>
+      <p class="auth-subheading">Choose a unique username and confirm your display name.</p>
+
+      <div id="onboarding-email-pill" class="onboarding-email-pill" style="display: none;">
+        <span id="onboarding-email-text"></span>
+      </div>
+
+      <div id="auth-alert" class="auth-alert" role="alert">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="12" y1="8" x2="12" y2="12"></line>
+          <line x1="12" y1="16" x2="12.01" y2="16"></line>
+        </svg>
+        <span id="auth-alert-text"></span>
+      </div>
+
+      <form id="onboarding-form" class="onboarding-form" novalidate>
+        <div class="auth-field-group">
+          <label for="onboarding-name" class="auth-field-label">Display Name</label>
+          <div class="auth-input-wrap">
+            <input type="text" id="onboarding-name" class="auth-input" maxlength="50"
+              placeholder="Your display name" autocomplete="name" required>
+          </div>
+        </div>
+
+        <div class="auth-field-group">
+          <label for="onboarding-username" class="auth-field-label">Username</label>
+          <div class="auth-input-wrap">
+            <span class="auth-input-prefix" aria-hidden="true">@</span>
+            <input type="text" id="onboarding-username" class="auth-input" maxlength="25"
+              placeholder="choose_username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+          </div>
+          <div id="username-availability-hint" class="auth-field-hint">
+            3–25 characters: letters, numbers, underscores, or dots.
+          </div>
+        </div>
+
+        <button type="submit" id="btn-complete-onboarding" class="btn-auth-primary">
+          Continue to READORA
+        </button>
+      </form>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+      const API_BASE = window.location.protocol === 'file:' ? 'http://localhost:5000' : '';
+      let checkTimer = null;
+      let usernameAvailable = false;
+
+      function getCsrfToken() {
+        const match = document.cookie.match(/(?:^|;\s*)readora_csrf=([^;]+)/);
+        return match ? decodeURIComponent(match[1]) : null;
+      }
+
+      function authHeaders() {
+        const headers = { 'Content-Type': 'application/json' };
+        const token = localStorage.getItem('readora_token');
+        if (token) headers.Authorization = 'Bearer ' + token;
+        const csrf = getCsrfToken();
+        if (csrf) headers['X-CSRF-Token'] = csrf;
+        return headers;
+      }
+
+      function showAlert(msg, type) {
+        const box = document.getElementById('auth-alert');
+        const text = document.getElementById('auth-alert-text');
+        if (!box || !text) return;
+        text.textContent = msg;
+        box.className = 'auth-alert visible ' + (type === 'success' ? 'success' : 'error');
+      }
+
+      function setUsernameHint(msg, state) {
+        const hint = document.getElementById('username-availability-hint');
+        if (!hint) return;
+        hint.textContent = msg;
+        hint.className = 'auth-field-hint' + (state ? ' ' + state : '');
+      }
+
+      function sanitizeUsernameInput(val) {
+        return (val || '').replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9_.]/g, '');
+      }
+
+      async function checkUsername(raw) {
+        const clean = sanitizeUsernameInput(raw);
+        if (!clean || clean.length < 3) {
+          usernameAvailable = false;
+          setUsernameHint('3–25 characters: letters, numbers, underscores, or dots.', '');
+          return false;
+        }
+        try {
+          const res = await fetch(API_BASE + '/api/auth/check-username?username=' + encodeURIComponent(clean), {
+            headers: authHeaders(),
+            credentials: 'include'
+          });
+          const data = await res.json();
+          if (res.ok && data.success) {
+            usernameAvailable = Boolean(data.available);
+            setUsernameHint(data.message, data.available ? 'ok' : 'bad');
+            return usernameAvailable;
+          }
+        } catch (e) {}
+        return false;
+      }
+
+      document.addEventListener('DOMContentLoaded', async function () {
+        document.documentElement.setAttribute('data-theme', localStorage.getItem('readora_theme') || 'light');
+
+        const nameInput = document.getElementById('onboarding-name');
+        const usernameInput = document.getElementById('onboarding-username');
+        const emailPill = document.getElementById('onboarding-email-pill');
+        const emailText = document.getElementById('onboarding-email-text');
+        const form = document.getElementById('onboarding-form');
+        const submitBtn = document.getElementById('btn-complete-onboarding');
+
+        try {
+          const meRes = await fetch(API_BASE + '/api/auth/me', {
+            headers: authHeaders(),
+            credentials: 'include'
+          });
+          if (!meRes.ok) {
+            window.location.href = '/signup';
+            return;
+          }
+          const meData = await meRes.json();
+          if (!meData.success || !meData.user) {
+            window.location.href = '/signup';
+            return;
+          }
+          if (meData.user.onboarding_completed !== false) {
+            window.location.href = '/';
+            return;
+          }
+
+          if (nameInput && meData.user.name) {
+            nameInput.value = meData.user.name;
+          }
+          if (emailPill && emailText && meData.user.email) {
+            emailText.textContent = meData.user.email;
+            emailPill.style.display = 'inline-flex';
+          }
+          if (usernameInput) {
+            usernameInput.focus();
+          }
+        } catch (err) {
+          showAlert('Could not load your account details. Please try again.', 'error');
+        }
+
+        if (usernameInput) {
+          usernameInput.addEventListener('input', function () {
+            const cleaned = sanitizeUsernameInput(usernameInput.value);
+            if (usernameInput.value !== cleaned) {
+              usernameInput.value = cleaned;
+            }
+            clearTimeout(checkTimer);
+            checkTimer = setTimeout(function () {
+              checkUsername(cleaned);
+            }, 250);
+          });
+        }
+
+        if (form) {
+          form.addEventListener('submit', async function (e) {
+            e.preventDefault();
+            const name = nameInput ? nameInput.value.trim() : '';
+            const username = usernameInput ? sanitizeUsernameInput(usernameInput.value) : '';
+
+            if (!name) {
+              showAlert('Please enter your display name.', 'error');
+              if (nameInput) nameInput.focus();
+              return;
+            }
+            if (!username || username.length < 3) {
+              showAlert('Please choose a username of at least 3 characters.', 'error');
+              if (usernameInput) usernameInput.focus();
+              return;
+            }
+
+            submitBtn.disabled = true;
+            submitBtn.textContent = 'Saving profile...';
+
+            try {
+              const res = await fetch(API_BASE + '/api/auth/onboarding', {
+                method: 'POST',
+                headers: authHeaders(),
+                credentials: 'include',
+                body: JSON.stringify({ name: name, username: username })
+              });
+              const data = await res.json();
+
+              if (res.ok && data.success) {
+                if (data.token) localStorage.setItem('readora_token', data.token);
+                if (data.user) localStorage.setItem('readora_current_user', JSON.stringify(data.user));
+                window.location.href = '/';
+                return;
+              }
+
+              submitBtn.disabled = false;
+              submitBtn.textContent = 'Continue to READORA';
+              showAlert(data.message || 'Unable to save profile details.', 'error');
+            } catch (err) {
+              submitBtn.disabled = false;
+              submitBtn.textContent = 'Continue to READORA';
+              showAlert('Network error while saving your profile.', 'error');
+            }
+          });
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

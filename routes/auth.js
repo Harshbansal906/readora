@@ -1,11 +1,13 @@
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const dns = require('dns').promises;
 const rateLimit = require('express-rate-limit');
+const { OAuth2Client } = require('google-auth-library');
 const { db } = require('../db/database');
-const { authMiddleware, JWT_SECRET } = require('../middleware/authMiddleware');
+const { authMiddleware, optionalAuthMiddleware, JWT_SECRET } = require('../middleware/authMiddleware');
 const { sendVerificationEmail } = require('../utils/mailer');
 
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -162,7 +164,7 @@ router.post('/send-otp', otpLimiter, async (req, res) => {
 });
 
 // 2. GET /api/auth/check-username - Check if a username is available or taken
-router.get('/check-username', async (req, res) => {
+router.get('/check-username', optionalAuthMiddleware, async (req, res) => {
   try {
     const rawHandle = req.query.username || req.query.handle;
     if (!rawHandle || !rawHandle.trim()) {
@@ -174,17 +176,19 @@ router.get('/check-username', async (req, res) => {
       cleanHandle = '@' + cleanHandle;
     }
 
-    // Validate format (3 to 25 chars, alphanumeric + underscores)
+    // Validate format (3 to 25 chars after @: letters, numbers, underscores, dots)
     const validPattern = /^@[a-z0-9_.]{3,25}$/;
     if (!validPattern.test(cleanHandle)) {
       return res.json({
         success: true,
         available: false,
-        message: 'Username must be 3-25 characters (letters, numbers, underscores).'
+        message: 'Username must be 3-25 characters (letters, numbers, underscores, or dots).'
       });
     }
 
-    const existingUser = await db.getAsync(`SELECT id FROM users WHERE LOWER(handle) = ?`, [cleanHandle]);
+    const existingUser = req.user && req.user.id
+      ? await db.getAsync(`SELECT id FROM users WHERE LOWER(handle) = ? AND id != ?`, [cleanHandle, req.user.id])
+      : await db.getAsync(`SELECT id FROM users WHERE LOWER(handle) = ?`, [cleanHandle]);
 
     if (existingUser) {
       return res.json({
@@ -550,10 +554,23 @@ router.post('/login', authLimiter, async (req, res) => {
       maxAge: 30 * 24 * 60 * 60 * 1000
     });
 
+    const crypto = require('crypto');
+    let csrfToken = req.cookies && req.cookies.readora_csrf;
+    if (!csrfToken) {
+      csrfToken = crypto.randomBytes(32).toString('hex');
+      res.cookie('readora_csrf', csrfToken, {
+        httpOnly: false,
+        secure: IS_PROD,
+        sameSite: 'lax',
+        path: '/'
+      });
+    }
+
     res.json({
       success: true,
       message: 'Welcome back to Readora!',
       token,
+      csrfToken,
       user: {
         id: user.id,
         name: user.name,
@@ -569,125 +586,509 @@ router.post('/login', authLimiter, async (req, res) => {
   }
 });
 
-// POST /api/auth/logout - Clear HTTP-only session cookie
+// GET /api/auth/csrf-token - Issue or retrieve active anti-CSRF token
+router.get('/csrf-token', (req, res) => {
+  let token = req.cookies && req.cookies.readora_csrf;
+  if (!token) {
+    const crypto = require('crypto');
+    token = crypto.randomBytes(32).toString('hex');
+    res.cookie('readora_csrf', token, {
+      httpOnly: false,
+      secure: IS_PROD,
+      sameSite: 'lax',
+      path: '/'
+    });
+  }
+  res.json({ success: true, csrfToken: token });
+});
+
+// POST /api/auth/logout - Clear session and CSRF cookies
 router.post('/logout', (req, res) => {
   res.clearCookie('token', {
     httpOnly: true,
     secure: IS_PROD,
-    sameSite: 'lax'
+    sameSite: 'lax',
+    path: '/'
+  });
+  res.clearCookie('readora_csrf', {
+    httpOnly: false,
+    secure: IS_PROD,
+    sameSite: 'lax',
+    path: '/'
   });
   res.json({ success: true, message: 'Logged out successfully.' });
 });
 
-// GET /api/auth/google/config - Expose Google OAuth Client ID for frontend GSI
+// ============================================================================
+// GOOGLE OAUTH 2.0 + VERIFIED ID TOKEN AUTHENTICATION & ONBOARDING
+// ============================================================================
+const OAUTH_STATE_COOKIE = 'readora_oauth_state';
+const VALID_GOOGLE_ISSUERS = new Set(['accounts.google.com', 'https://accounts.google.com']);
+
+let testGoogleAdapter = null;
+if (isTest) {
+  router._setTestGoogleAdapter = (adapter) => {
+    testGoogleAdapter = adapter;
+  };
+}
+
+function getGoogleOAuthConfig(req) {
+  const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+  const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
+  const explicitCallback = (process.env.GOOGLE_CALLBACK_URL || '').trim();
+  const host = req && typeof req.get === 'function' ? req.get('host') : '';
+  const proto = req && req.protocol ? req.protocol : 'http';
+  const derivedCallback = host
+    ? `${proto}://${host}/api/auth/google/callback`
+    : 'http://localhost:5000/api/auth/google/callback';
+
+  return {
+    clientId,
+    clientSecret,
+    callbackUrl: explicitCallback || derivedCallback,
+    gsiConfigured: Boolean(clientId),
+    redirectConfigured: Boolean(clientId && clientSecret)
+  };
+}
+
+function createAuthError(message, status = 401) {
+  const err = new Error(message);
+  err.status = status;
+  return err;
+}
+
+async function verifyGoogleIdToken(idToken, clientId) {
+  if (!idToken || typeof idToken !== 'string') {
+    throw createAuthError('A valid Google ID token is required.', 400);
+  }
+  if (!clientId) {
+    throw createAuthError('Google OAuth is not configured on the server.', 503);
+  }
+
+  let payload = null;
+  if (isTest && testGoogleAdapter && typeof testGoogleAdapter.verifyIdToken === 'function') {
+    payload = await testGoogleAdapter.verifyIdToken(idToken, clientId);
+  } else {
+    const client = new OAuth2Client(clientId);
+    let ticket;
+    try {
+      ticket = await client.verifyIdToken({
+        idToken,
+        audience: clientId
+      });
+    } catch (verifyErr) {
+      throw createAuthError('Invalid or expired Google credential.', 401);
+    }
+    payload = ticket ? ticket.getPayload() : null;
+  }
+
+  if (!payload || !payload.sub || !payload.email) {
+    throw createAuthError('Google credential did not include required account claims.', 401);
+  }
+  if (!VALID_GOOGLE_ISSUERS.has(payload.iss)) {
+    throw createAuthError('Untrusted Google token issuer.', 401);
+  }
+  if (payload.aud !== clientId) {
+    throw createAuthError('Google token audience mismatch.', 401);
+  }
+  if (payload.email_verified !== true) {
+    throw createAuthError('Your Google email address must be verified to sign in to READORA.', 403);
+  }
+
+  const cleanEmail = String(payload.email).toLowerCase().trim();
+  if (!cleanEmail.includes('@')) {
+    throw createAuthError('Invalid email address in Google profile.', 400);
+  }
+
+  return {
+    sub: String(payload.sub),
+    email: cleanEmail,
+    emailVerified: true,
+    name: (payload.name || '').trim(),
+    picture: payload.picture || null
+  };
+}
+
+async function exchangeGoogleAuthorizationCode({ code, codeVerifier, redirectUri, clientId, clientSecret }) {
+  if (isTest && testGoogleAdapter && typeof testGoogleAdapter.exchangeCode === 'function') {
+    return testGoogleAdapter.exchangeCode({ code, codeVerifier, redirectUri, clientId, clientSecret });
+  }
+
+  const oauthClient = new OAuth2Client(clientId, clientSecret, redirectUri);
+  const { tokens } = await oauthClient.getToken({
+    code,
+    codeVerifier,
+    redirect_uri: redirectUri
+  });
+  return tokens;
+}
+
+function buildInitials(name, email) {
+  const source = (name || email || 'RD').trim();
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return source.replace(/[^a-zA-Z0-9]/g, '').substring(0, 2).toUpperCase() || 'RD';
+}
+
+function sanitizeUserResponse(user) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    handle: user.handle,
+    avatar: user.avatar,
+    avatar_url: user.avatar_url || null,
+    bio: user.bio || 'Reader & creator on Readora.',
+    auth_provider: user.auth_provider || 'local',
+    email_verified: Boolean(user.email_verified),
+    onboarding_completed: user.onboarding_completed === undefined || user.onboarding_completed === null
+      ? true
+      : Boolean(Number(user.onboarding_completed))
+  };
+}
+
+function issueAuthSession(req, res, user) {
+  const token = jwt.sign(
+    { id: user.id, name: user.name, email: user.email, handle: user.handle, avatar: user.avatar },
+    JWT_SECRET,
+    { expiresIn: '30d' }
+  );
+
+  res.cookie('token', token, {
+    httpOnly: true,
+    secure: IS_PROD,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 30 * 24 * 60 * 60 * 1000
+  });
+
+  const csrfToken = crypto.randomBytes(32).toString('hex');
+  res.cookie('readora_csrf', csrfToken, {
+    httpOnly: false,
+    secure: IS_PROD,
+    sameSite: 'lax',
+    path: '/'
+  });
+
+  return { token, csrfToken };
+}
+
+async function findOrCreateGoogleUser(googleProfile) {
+  let user = await db.getAsync(
+    `SELECT * FROM users WHERE google_sub = ? OR LOWER(email) = ?`,
+    [googleProfile.sub, googleProfile.email]
+  );
+
+  if (user) {
+    const updates = [];
+    const params = [];
+    if (!user.google_sub) {
+      updates.push('google_sub = ?');
+      params.push(googleProfile.sub);
+    }
+    if (!user.email_verified) {
+      updates.push('email_verified = 1');
+    }
+    if (!user.avatar_url && googleProfile.picture) {
+      updates.push('avatar_url = ?');
+      params.push(googleProfile.picture);
+    }
+    if (updates.length > 0) {
+      params.push(user.id);
+      await db.runAsync(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
+      user = await db.getAsync(`SELECT * FROM users WHERE id = ?`, [user.id]);
+    }
+    const needsOnboarding = user.onboarding_completed !== undefined && user.onboarding_completed !== null && Number(user.onboarding_completed) === 0;
+    return { user, needsOnboarding };
+  }
+
+  const userId = 'usr_g_' + crypto.randomUUID().replace(/-/g, '').slice(0, 16);
+  const rawName = googleProfile.name || googleProfile.email.split('@')[0];
+  const displayName = rawName.trim().slice(0, 50) || 'Reader';
+
+  // Unique placeholder handle assigned until the user chooses their handle during onboarding
+  let tempHandle = `@reader_${crypto.randomBytes(4).toString('hex')}`;
+  while (await db.getAsync(`SELECT id FROM users WHERE LOWER(handle) = ?`, [tempHandle.toLowerCase()])) {
+    tempHandle = `@reader_${crypto.randomBytes(4).toString('hex')}`;
+  }
+
+  const initials = buildInitials(displayName, googleProfile.email);
+  const randomPassword = crypto.randomBytes(32).toString('hex');
+  const passwordHash = await bcrypt.hash(randomPassword, 10);
+
+  await db.runAsync(`
+    INSERT INTO users (id, name, email, handle, password_hash, avatar, avatar_url, bio, google_sub, auth_provider, email_verified, onboarding_completed)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'google', 1, 0)
+  `, [
+    userId,
+    displayName,
+    googleProfile.email,
+    tempHandle,
+    passwordHash,
+    initials,
+    googleProfile.picture,
+    'Reader & creator on Readora.',
+    googleProfile.sub
+  ]);
+
+  user = await db.getAsync(`SELECT * FROM users WHERE id = ?`, [userId]);
+  return { user, needsOnboarding: true };
+}
+
+// GET /api/auth/google/config - Expose non-secret Google OAuth readiness & Client ID
 router.get('/google/config', (req, res) => {
+  const cfg = getGoogleOAuthConfig(req);
   res.json({
-    clientId: (process.env.GOOGLE_CLIENT_ID || '').trim()
+    success: true,
+    configured: cfg.redirectConfigured,
+    redirectFlowConfigured: cfg.redirectConfigured,
+    gsiConfigured: cfg.gsiConfigured,
+    clientId: cfg.clientId || null,
+    callbackUrl: cfg.callbackUrl
   });
 });
 
-// POST /api/auth/google - Direct & Official Google OAuth Sign-In & Sign-Up
-router.post('/google', async (req, res) => {
-  try {
-    let { email, name, avatar, googleId, credential } = req.body;
+// GET /api/auth/google - Start real Google OAuth 2.0 Authorization Code flow with PKCE & CSRF state
+router.get('/google', (req, res) => {
+  const cfg = getGoogleOAuthConfig(req);
+  const fallbackPath = req.query.mode === 'signup' ? '/signup' : '/login';
 
-    // If official Google GSI credential token was passed, decode payload
-    if (credential) {
-      try {
-        const parts = credential.split('.');
-        if (parts.length === 3) {
-          const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
-          if (payload && payload.email) {
-            email = payload.email;
-            name = payload.name || name;
-            avatar = payload.picture || avatar;
-            googleId = payload.sub;
-          }
-        }
-      } catch (e) {
-        console.warn('Failed to parse Google credential token:', e.message);
+  if (!cfg.redirectConfigured) {
+    const msg = 'Google sign-in is not configured on the server yet. Missing GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET.';
+    if (req.query.format === 'json' || (req.headers.accept && req.headers.accept.includes('application/json') && !req.headers.accept.includes('text/html'))) {
+      return res.status(503).json({ success: false, message: msg });
+    }
+    return res.redirect(`${fallbackPath}?error=${encodeURIComponent(msg)}`);
+  }
+
+  const state = crypto.randomBytes(24).toString('hex');
+  const codeVerifier = crypto.randomBytes(32).toString('base64url');
+  const codeChallenge = crypto.createHash('sha256').update(codeVerifier).digest('base64url');
+
+  const stateToken = jwt.sign(
+    { state, codeVerifier, callbackUrl: cfg.callbackUrl, fallbackPath },
+    JWT_SECRET,
+    { expiresIn: '10m' }
+  );
+
+  res.cookie(OAUTH_STATE_COOKIE, stateToken, {
+    httpOnly: true,
+    secure: IS_PROD,
+    sameSite: 'lax',
+    path: '/api/auth/google',
+    maxAge: 10 * 60 * 1000
+  });
+
+  const oauthClient = new OAuth2Client(cfg.clientId, cfg.clientSecret, cfg.callbackUrl);
+  const authUrl = oauthClient.generateAuthUrl({
+    access_type: 'online',
+    scope: ['openid', 'email', 'profile'],
+    state,
+    code_challenge: codeChallenge,
+    code_challenge_method: 'S256',
+    prompt: 'select_account'
+  });
+
+  return res.redirect(authUrl);
+});
+
+// GET /api/auth/google/callback - Exchange Google authorization code, verify ID token & email_verified, issue session
+router.get('/google/callback', async (req, res) => {
+  const cfg = getGoogleOAuthConfig(req);
+  const stateCookie = req.cookies && req.cookies[OAUTH_STATE_COOKIE];
+  res.clearCookie(OAUTH_STATE_COOKIE, { path: '/api/auth/google' });
+
+  let fallbackPath = '/login';
+  let decodedState = null;
+  if (stateCookie) {
+    try {
+      decodedState = jwt.verify(stateCookie, JWT_SECRET);
+      if (decodedState && (decodedState.fallbackPath === '/signup' || decodedState.fallbackPath === '/login')) {
+        fallbackPath = decodedState.fallbackPath;
       }
+    } catch (e) {
+      decodedState = null;
+    }
+  }
+
+  const redirectWithError = (message) => {
+    return res.redirect(`${fallbackPath}?error=${encodeURIComponent(message)}`);
+  };
+
+  if (req.query.error) {
+    const msg = req.query.error === 'access_denied'
+      ? 'Google sign-in was cancelled.'
+      : 'Google authentication could not be completed.';
+    return redirectWithError(msg);
+  }
+
+  const { code, state } = req.query;
+  if (!decodedState || !code || !state || state !== decodedState.state) {
+    return redirectWithError('Invalid or expired Google authentication state. Please try again.');
+  }
+
+  if (!cfg.redirectConfigured) {
+    return redirectWithError('Google OAuth is not configured on the server.');
+  }
+
+  try {
+    const tokens = await exchangeGoogleAuthorizationCode({
+      code: String(code),
+      codeVerifier: decodedState.codeVerifier,
+      redirectUri: decodedState.callbackUrl || cfg.callbackUrl,
+      clientId: cfg.clientId,
+      clientSecret: cfg.clientSecret
+    });
+
+    if (!tokens || !tokens.id_token) {
+      return redirectWithError('Google did not return a verified identity token.');
     }
 
-    if (!email || !email.includes('@')) {
-      return res.status(400).json({ success: false, message: 'Valid Google email is required.' });
-    }
+    const googleProfile = await verifyGoogleIdToken(tokens.id_token, cfg.clientId);
+    const { user, needsOnboarding } = await findOrCreateGoogleUser(googleProfile);
+    issueAuthSession(req, res, user);
 
-    const cleanEmail = email.toLowerCase().trim();
+    return res.redirect(needsOnboarding ? '/onboarding' : '/');
+  } catch (error) {
+    console.error('Google OAuth callback error:', error.message);
+    const message = error.status && error.status < 500
+      ? error.message
+      : 'Google authentication failed. Please verify your OAuth configuration and try again.';
+    return redirectWithError(message);
+  }
+});
 
-    // Check if user exists with this email
-    let user = await db.getAsync(`SELECT * FROM users WHERE LOWER(email) = ?`, [cleanEmail]);
+// POST /api/auth/google - Verify signed Google ID token credential & issue session
+router.post('/google', authLimiter, async (req, res) => {
+  try {
+    const cfg = getGoogleOAuthConfig(req);
+    const { credential } = req.body || {};
 
-    if (user && IS_PROD && user.password_hash && !user.password_hash.startsWith('g_oauth_')) {
-      return res.status(403).json({
+    if (!credential) {
+      return res.status(400).json({
         success: false,
-        message: 'This account was registered with a password. Please sign in using your email and password.'
+        message: 'A verified Google credential token is required.'
       });
     }
 
-    if (!user) {
-      // Auto-create account (Direct Google Sign Up)
-      const userId = 'usr_g_' + Date.now();
-      const rawName = (name && name.trim()) || cleanEmail.split('@')[0];
-      const displayName = rawName.charAt(0).toUpperCase() + rawName.slice(1);
-      const baseHandle = '@' + rawName.toLowerCase().replace(/[^a-z0-9_]/g, '_').substring(0, 20);
-
-      // Ensure unique handle
-      let finalHandle = baseHandle;
-      let counter = 1;
-      while (await db.getAsync(`SELECT id FROM users WHERE LOWER(handle) = ?`, [finalHandle.toLowerCase()])) {
-        finalHandle = `${baseHandle}_${counter}`;
-        counter++;
-      }
-
-      const userAvatar = avatar || displayName.substring(0, 2).toUpperCase();
-      const randomPassword = 'g_oauth_' + Math.random().toString(36).slice(2) + Date.now();
-      const passwordHash = await bcrypt.hash(randomPassword, 10);
-
-      await db.runAsync(`
-        INSERT INTO users (id, name, email, handle, password_hash, avatar, bio)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `, [userId, displayName, cleanEmail, finalHandle, passwordHash, userAvatar, 'Reader & creator on Readora (Google verified).']);
-
-      user = await db.getAsync(`SELECT * FROM users WHERE id = ?`, [userId]);
+    if (!cfg.gsiConfigured) {
+      return res.status(503).json({
+        success: false,
+        message: 'Google authentication is not configured on the server (missing GOOGLE_CLIENT_ID).'
+      });
     }
 
-    const token = jwt.sign(
-      { id: user.id, name: user.name, email: user.email, handle: user.handle, avatar: user.avatar },
-      JWT_SECRET,
-      { expiresIn: '30d' }
-    );
-
-    res.cookie('token', token, {
-      httpOnly: true,
-      secure: IS_PROD,
-      sameSite: 'lax',
-      maxAge: 30 * 24 * 60 * 60 * 1000
-    });
+    const googleProfile = await verifyGoogleIdToken(credential, cfg.clientId);
+    const { user, needsOnboarding } = await findOrCreateGoogleUser(googleProfile);
+    const { token, csrfToken } = issueAuthSession(req, res, user);
 
     res.json({
       success: true,
-      message: `Welcome to Readora, ${user.name}!`,
+      message: needsOnboarding ? 'Google account verified. Please choose your username.' : `Welcome back to Readora, ${user.name}!`,
       token,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        handle: user.handle,
-        avatar: user.avatar,
-        bio: user.bio || 'Reader & creator on Readora.'
-      }
+      csrfToken,
+      needsOnboarding,
+      user: sanitizeUserResponse(user)
     });
   } catch (error) {
-    console.error('Google auth error:', error);
-    res.status(500).json({ success: false, message: 'Direct Google authentication failed.' });
+    const status = error.status || 500;
+    if (status >= 500) {
+      console.error('Google auth error:', error);
+    }
+    res.status(status).json({
+      success: false,
+      message: status >= 500 ? 'Google authentication failed.' : error.message
+    });
+  }
+});
+
+// POST /api/auth/onboarding - Complete profile setup (unique username + editable display name) for new Google users
+router.post('/onboarding', authMiddleware, async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const rawName = req.body && req.body.name;
+    const rawUsername = req.body && (req.body.username || req.body.handle);
+
+    const cleanName = typeof rawName === 'string' ? rawName.trim() : '';
+    if (!cleanName) {
+      return res.status(400).json({ success: false, message: 'Display name is required.' });
+    }
+    if (cleanName.length > 50) {
+      return res.status(400).json({ success: false, message: 'Display name must be 50 characters or fewer.' });
+    }
+
+    let cleanHandle = typeof rawUsername === 'string' ? rawUsername.trim().toLowerCase() : '';
+    if (!cleanHandle) {
+      return res.status(400).json({ success: false, message: 'Username is required.' });
+    }
+    if (!cleanHandle.startsWith('@')) {
+      cleanHandle = '@' + cleanHandle;
+    }
+
+    if (!/^@[a-z0-9_.]{3,25}$/.test(cleanHandle)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Username must be 3-25 characters using letters, numbers, underscores, or dots.'
+      });
+    }
+
+    const duplicate = await db.getAsync(
+      `SELECT id FROM users WHERE LOWER(handle) = ? AND id != ?`,
+      [cleanHandle, userId]
+    );
+    if (duplicate) {
+      return res.status(409).json({
+        success: false,
+        message: `Username "${cleanHandle}" is already taken. Please choose another username.`
+      });
+    }
+
+    const existingUser = await db.getAsync(`SELECT * FROM users WHERE id = ?`, [userId]);
+    if (!existingUser) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    const initials = buildInitials(cleanName, existingUser.email);
+
+    await db.runAsync(
+      `UPDATE users SET name = ?, handle = ?, avatar = ?, onboarding_completed = 1 WHERE id = ?`,
+      [cleanName, cleanHandle, initials, userId]
+    );
+
+    await db.runAsync(
+      `UPDATE posts SET author_name = ?, author_handle = ?, author_avatar = ? WHERE author_id = ?`,
+      [cleanName, cleanHandle, initials, userId]
+    );
+    await db.runAsync(
+      `UPDATE comments SET author_name = ? WHERE user_id = ?`,
+      [cleanName, userId]
+    );
+
+    const updatedUser = await db.getAsync(`SELECT * FROM users WHERE id = ?`, [userId]);
+    const { token, csrfToken } = issueAuthSession(req, res, updatedUser);
+
+    res.json({
+      success: true,
+      message: 'Welcome to READORA! Your profile is ready.',
+      token,
+      csrfToken,
+      user: sanitizeUserResponse(updatedUser)
+    });
+  } catch (error) {
+    console.error('Onboarding error:', error);
+    res.status(500).json({ success: false, message: 'Failed to save your profile details.' });
   }
 });
 
 // GET /api/auth/me - Verify and fetch logged-in user profile
 router.get('/me', authMiddleware, async (req, res) => {
   try {
-    const user = await db.getAsync(`SELECT id, name, email, handle, avatar, bio, website, preferences_json, created_at FROM users WHERE id = ?`, [req.user.id]);
+    const user = await db.getAsync(
+      `SELECT id, name, email, handle, avatar, avatar_url, bio, website, preferences_json, auth_provider, email_verified, onboarding_completed, created_at FROM users WHERE id = ?`,
+      [req.user.id]
+    );
     if (!user) {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
@@ -698,7 +1099,7 @@ router.get('/me', authMiddleware, async (req, res) => {
       try { preferences = JSON.parse(user.preferences_json); } catch (e) {}
     }
 
-    // Get user stats from SQLite database
+    // Get user stats from database
     const thoughtsCount = await db.getAsync(`SELECT COUNT(*) as count FROM posts WHERE author_id = ? AND type = 'thought'`, [user.id]);
     const articlesCount = await db.getAsync(`SELECT COUNT(*) as count FROM posts WHERE author_id = ? AND type = 'article'`, [user.id]);
     const followersCount = await db.getAsync(`SELECT COUNT(*) as count FROM follows WHERE following_id = ?`, [user.id]);
@@ -708,6 +1109,10 @@ router.get('/me', authMiddleware, async (req, res) => {
       success: true,
       user: {
         ...user,
+        email_verified: Boolean(user.email_verified),
+        onboarding_completed: user.onboarding_completed === undefined || user.onboarding_completed === null
+          ? true
+          : Boolean(Number(user.onboarding_completed)),
         preferences,
         stats: {
           thoughts: thoughtsCount ? thoughtsCount.count : 0,
@@ -723,37 +1128,97 @@ router.get('/me', authMiddleware, async (req, res) => {
   }
 });
 
-// PUT /api/auth/profile - Update user profile (name, bio, avatar, website)
+// PUT /api/auth/profile - Update user profile (name, username/handle, bio, avatar, website)
 router.put('/profile', authMiddleware, async (req, res) => {
   try {
     const { name, bio, avatar, website } = req.body;
+    const rawHandle = req.body.handle !== undefined ? req.body.handle : req.body.username;
     const userId = req.user.id;
 
-    if (!name || !name.trim()) {
+    if (!name || !String(name).trim()) {
       return res.status(400).json({ success: false, message: 'Name cannot be empty.' });
     }
 
-    if (name.trim().length > 50) {
+    const cleanName = String(name).trim();
+    if (cleanName.length > 50) {
       return res.status(400).json({ success: false, message: 'Name must be 50 characters or fewer.' });
     }
-    if (bio && bio.trim().length > 200) {
+    const cleanBio = bio !== undefined && bio !== null ? String(bio).trim() : '';
+    if (cleanBio.length > 200) {
       return res.status(400).json({ success: false, message: 'Bio must be 200 characters or fewer.' });
     }
 
-    const cleanAvatar = avatar || name.trim().substring(0, 2).toUpperCase();
-    const cleanWebsite = (website || '').trim();
+    const currentUser = await db.getAsync(`SELECT * FROM users WHERE id = ?`, [userId]);
+    if (!currentUser) {
+      return res.status(404).json({ success: false, message: 'User not found.' });
+    }
+
+    let nextHandle = currentUser.handle;
+    if (rawHandle !== undefined) {
+      let cleanHandle = String(rawHandle || '').trim().toLowerCase();
+      if (!cleanHandle) {
+        return res.status(400).json({ success: false, message: 'Username cannot be empty.' });
+      }
+      if (!cleanHandle.startsWith('@')) {
+        cleanHandle = '@' + cleanHandle;
+      }
+      if (!/^@[a-z0-9_.]{3,25}$/.test(cleanHandle)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Username must be 3-25 characters using letters, numbers, underscores, or dots.'
+        });
+      }
+      const existingHandle = await db.getAsync(
+        `SELECT id FROM users WHERE LOWER(handle) = ? AND id != ?`,
+        [cleanHandle, userId]
+      );
+      if (existingHandle) {
+        return res.status(409).json({
+          success: false,
+          message: `Username "${cleanHandle}" is already taken. Please choose another username.`
+        });
+      }
+      nextHandle = cleanHandle;
+    }
+
+    let cleanWebsite = website !== undefined && website !== null ? String(website).trim() : '';
+    if (cleanWebsite.length > 255) {
+      return res.status(400).json({ success: false, message: 'Website URL must be 255 characters or fewer.' });
+    }
+    if (cleanWebsite) {
+      if (!/^https?:\/\//i.test(cleanWebsite)) {
+        if (/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(cleanWebsite)) {
+          cleanWebsite = 'https://' + cleanWebsite;
+        } else {
+          return res.status(400).json({ success: false, message: 'Website must be a valid http:// or https:// URL.' });
+        }
+      }
+      try {
+        const parsed = new URL(cleanWebsite);
+        if (!['http:', 'https:'].includes(parsed.protocol)) {
+          return res.status(400).json({ success: false, message: 'Website must start with http:// or https://.' });
+        }
+      } catch (e) {
+        return res.status(400).json({ success: false, message: 'Please enter a valid website URL.' });
+      }
+    }
+
+    const cleanAvatar = avatar || buildInitials(cleanName, currentUser.email);
 
     await db.runAsync(
-      `UPDATE users SET name = ?, bio = ?, avatar = ?, website = ? WHERE id = ?`,
-      [name.trim(), bio ? bio.trim() : '', cleanAvatar, cleanWebsite, userId]
+      `UPDATE users SET name = ?, handle = ?, bio = ?, avatar = ?, website = ? WHERE id = ?`,
+      [cleanName, nextHandle, cleanBio, cleanAvatar, cleanWebsite, userId]
     );
 
-    // Keep older posts and comments in sync with the new name/avatar
-    await db.runAsync(`UPDATE posts SET author_name = ?, author_avatar = ? WHERE author_id = ?`, [name.trim(), cleanAvatar, userId]);
-    await db.runAsync(`UPDATE comments SET author_name = ? WHERE user_id = ?`, [name.trim(), userId]);
+    // Keep older posts and comments in sync with the new name/handle/avatar
+    await db.runAsync(
+      `UPDATE posts SET author_name = ?, author_handle = ?, author_avatar = ? WHERE author_id = ?`,
+      [cleanName, nextHandle, cleanAvatar, userId]
+    );
+    await db.runAsync(`UPDATE comments SET author_name = ? WHERE user_id = ?`, [cleanName, userId]);
 
     const updatedUser = await db.getAsync(
-      `SELECT id, name, email, handle, avatar, bio, website, preferences_json, created_at FROM users WHERE id = ?`,
+      `SELECT id, name, email, handle, avatar, avatar_url, bio, website, preferences_json, auth_provider, email_verified, onboarding_completed, created_at FROM users WHERE id = ?`,
       [userId]
     );
 
@@ -762,10 +1227,20 @@ router.put('/profile', authMiddleware, async (req, res) => {
       try { preferences = JSON.parse(updatedUser.preferences_json); } catch (e) {}
     }
 
+    const { token } = issueAuthSession(req, res, updatedUser);
+
     res.json({
       success: true,
       message: 'Profile updated successfully!',
-      user: { ...updatedUser, preferences }
+      token,
+      user: {
+        ...updatedUser,
+        email_verified: Boolean(updatedUser.email_verified),
+        onboarding_completed: updatedUser.onboarding_completed === undefined || updatedUser.onboarding_completed === null
+          ? true
+          : Boolean(Number(updatedUser.onboarding_completed)),
+        preferences
+      }
     });
   } catch (error) {
     console.error('Update profile error:', error);

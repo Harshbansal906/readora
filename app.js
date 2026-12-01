@@ -330,16 +330,7 @@ Prior to Manutius, books were massive folio volumes meant to be read standing up
   }
 ];
 
-// Curated realistic writers directory for India
-const DEFAULT_WRITERS = [
-  { id: 'usr_ananya', name: 'Ananya Iyer', handle: '@ananyaiyer', readers: '4,820 readers', isFollowing: false },
-  { id: 'usr_rohan', name: 'Rohan Mehta', handle: '@rohanmehta', readers: '3,190 readers', isFollowing: false },
-  { id: 'usr_sameera', name: 'Sameera Khan', handle: '@sameerakhan', readers: '6,450 readers', isFollowing: false },
-  { id: 'usr_vikram', name: 'Vikram Rao', handle: '@vikramrao', readers: '2,870 readers', isFollowing: false },
-  { id: 'usr_priya', name: 'Priya Nair', handle: '@priyanair', readers: '1,940 readers', isFollowing: false }
-];
-
-// Curated topics with volume counts and volume percentages
+// Curated topics fallback with volume counts (refreshed from live posts when backend responds)
 const DEFAULT_TOPICS = [
   { name: 'Philosophy', count: 48, pct: 85 },
   { name: 'Culture', count: 36, pct: 65 },
@@ -353,8 +344,11 @@ class ReadoraApp {
   constructor() {
     this.token = localStorage.getItem('readora_token') || null;
     this.currentUser = this.loadUser();
-    this.posts = this.loadLocalPosts();
-    this.writers = DEFAULT_WRITERS;
+    this.posts = [];
+    this.writers = [];
+    this.writersLoaded = false;
+    this.pendingLikes = new Set();
+    this.pendingBookmarks = new Set();
     this.topics = DEFAULT_TOPICS;
     this.currentFilter = 'all';
     this.activeSearchQuery = '';
@@ -382,31 +376,45 @@ class ReadoraApp {
     this.initTheme();
     this.initTabFromUrl();
     this.bindEvents();
+    this.updateUserUI();
+    this.renderProfileDropdown();
     this.render();
     this.handleRoute();
 
-    // Defer network sync to idle callback to keep main thread completely unblocked
-    const deferWork = () => {
-      this.syncWithBackend();
+    // Hydrate authoritative session state immediately (handles cookie-based Google OAuth redirects & refreshes)
+    this.refreshAuthState().then(() => {
       this.initNotifications();
       this.initMessagesBadge();
-    };
-    if (typeof requestIdleCallback !== 'undefined') {
-      requestIdleCallback(deferWork, { timeout: 1500 });
-    } else {
-      setTimeout(deferWork, 120);
-    }
+      this.syncPostsWithBackend();
+      this.fetchFeaturedWriters();
+    });
+
     loadTranslations().then(() => {
       if (currentLang === 'hi') this.render();
     });
 
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
+        this.refreshAuthState({ force: true });
         this.pollNotifications();
         this.pollMessagesBadge();
         if (this.activeChatConvId) {
           this.pollActiveChat(this.activeChatConvId);
         }
+      }
+    });
+
+    window.addEventListener('pageshow', () => {
+      this.refreshAuthState({ force: true });
+    });
+
+    window.addEventListener('storage', (e) => {
+      if (e.key === 'readora_token' || e.key === 'readora_current_user') {
+        this.token = localStorage.getItem('readora_token') || null;
+        this.currentUser = this.loadUser();
+        this.updateUserUI();
+        this.renderProfileDropdown();
+        this.refreshAuthState({ force: true });
       }
     });
 
@@ -464,9 +472,17 @@ class ReadoraApp {
     return window.location.protocol === 'file:' ? 'http://localhost:5000' : '';
   }
 
-  authHeaders() {
-    const headers = { 'Content-Type': 'application/json' };
+  getCsrfToken() {
+    const match = document.cookie.match(/(?:^|;\s*)readora_csrf=([^;]+)/);
+    return match ? decodeURIComponent(match[1]) : null;
+  }
+
+  authHeaders(includeJson = true) {
+    const headers = {};
+    if (includeJson) headers['Content-Type'] = 'application/json';
     if (this.token) headers['Authorization'] = `Bearer ${this.token}`;
+    const csrf = this.getCsrfToken();
+    if (csrf) headers['X-CSRF-Token'] = csrf;
     return headers;
   }
 
@@ -495,38 +511,116 @@ class ReadoraApp {
     return null;
   }
 
-  async syncWithBackend() {
-    try {
-      const res = await fetch(`${this.apiBase}/api/posts`, { headers: this.authHeaders() });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && Array.isArray(data.posts) && data.posts.length > 0) {
-          // Merge server posts while retaining our high-quality default editorial essays
-          const serverIds = new Set(data.posts.map(p => p.id));
-          const curatedRemaining = DEFAULT_POSTS.filter(p => !serverIds.has(p.id));
-          this.posts = [...data.posts, ...curatedRemaining];
-          this.isBackendAvailable = true;
-          this.saveLocalPosts();
-          this.render();
-        }
-      }
-    } catch (err) {
-      // Offline fallback: continue using local/default editorial essays
+  async refreshAuthState(options = {}) {
+    if (this.authPromise && !options.force) {
+      return this.authPromise;
     }
 
-    if (this.token) {
+    const run = async () => {
       try {
-        const meRes = await fetch(`${this.apiBase}/api/auth/me`, { headers: this.authHeaders() });
+        const meRes = await fetch(`${this.apiBase}/api/auth/me`, {
+          headers: this.authHeaders(),
+          credentials: 'include',
+          cache: 'no-store'
+        });
+
         if (meRes.ok) {
           const meData = await meRes.json();
           if (meData.success && meData.user) {
+            if (meData.user.onboarding_completed === false) {
+              window.location.href = '/onboarding';
+              return meData.user;
+            }
+            const prevUserId = this.currentUser ? this.currentUser.id : null;
+            const prevHandle = this.currentUser ? this.currentUser.handle : null;
             this.currentUser = meData.user;
             localStorage.setItem('readora_current_user', JSON.stringify(meData.user));
             this.updateUserUI();
+            this.renderProfileDropdown();
+
+            if (prevUserId !== meData.user.id || prevHandle !== meData.user.handle) {
+              this.syncPostsWithBackend();
+              this.fetchFeaturedWriters();
+              this.render();
+              this.handleRoute();
+              this.initNotifications();
+              this.initMessagesBadge();
+            }
+            return meData.user;
+          }
+        } else if (meRes.status === 401) {
+          const hadUser = Boolean(this.token || this.currentUser);
+          this.token = null;
+          this.currentUser = null;
+          localStorage.removeItem('readora_token');
+          localStorage.removeItem('readora_current_user');
+          this.updateUserUI();
+          this.renderProfileDropdown();
+          if (hadUser) {
+            this.syncPostsWithBackend();
+            this.fetchFeaturedWriters();
+            this.render();
+            this.handleRoute();
           }
         }
       } catch (e) {}
+      return this.currentUser;
+    };
+
+    this.authPromise = run().finally(() => {
+      this.authPromise = null;
+    });
+    return this.authPromise;
+  }
+
+  async syncPostsWithBackend() {
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.posts)) {
+          this.posts = data.posts;
+          this.isBackendAvailable = true;
+          this.render();
+          return;
+        }
+      }
+    } catch (err) {
+      // Offline fallback below
     }
+    if (!this.isBackendAvailable && this.posts.length === 0) {
+      this.posts = this.loadLocalPosts();
+      this.render();
+    }
+  }
+
+  async fetchFeaturedWriters() {
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts/featured-creators`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.creators)) {
+          this.writers = data.creators;
+          this.writersLoaded = true;
+          this.renderWriters();
+          return;
+        }
+      }
+    } catch (err) {}
+    this.writersLoaded = true;
+    this.renderWriters();
+  }
+
+  async syncWithBackend() {
+    await Promise.all([this.refreshAuthState(), this.syncPostsWithBackend(), this.fetchFeaturedWriters()]);
   }
 
   updateUserUI() {
@@ -535,13 +629,102 @@ class ReadoraApp {
     const nameLabel = document.getElementById('user-display-name');
 
     if (this.currentUser) {
-      if (avatar) avatar.textContent = this.currentUser.avatar || this.currentUser.name.substring(0, 2).toUpperCase();
-      if (nameLabel) nameLabel.textContent = this.currentUser.name.split(' ')[0];
+      const initials = this.currentUser.avatar || (this.currentUser.name || 'CR').substring(0, 2).toUpperCase();
+      if (avatar) avatar.textContent = initials;
+      if (nameLabel) nameLabel.textContent = (this.currentUser.name || this.currentUser.handle || 'Profile').split(' ')[0];
       if (badge) badge.title = `${this.currentUser.name} (${this.currentUser.handle})`;
     } else {
       if (avatar) avatar.textContent = '·';
       if (nameLabel) nameLabel.textContent = 'Account';
+      if (badge) badge.title = 'Login to READORA';
     }
+  }
+
+  setProfileDropdownOpen(isOpen) {
+    const badge = document.getElementById('user-profile-badge');
+    const dropdown = document.getElementById('user-profile-dropdown');
+    if (!dropdown) return;
+    dropdown.classList.toggle('open', isOpen);
+    dropdown.setAttribute('aria-hidden', String(!isOpen));
+    if (badge) badge.setAttribute('aria-expanded', String(isOpen));
+  }
+
+  renderProfileDropdown() {
+    const dropdown = document.getElementById('user-profile-dropdown');
+    if (!dropdown) return;
+
+    if (this.currentUser) {
+      const profileHref = profileLink(this.currentUser.handle || this.currentUser.name || '');
+      dropdown.innerHTML = `
+        <div class="profile-dropdown-header">
+          <div class="profile-dropdown-name">${esc(this.currentUser.name || 'READORA Member')}</div>
+          <div class="profile-dropdown-handle">${esc(this.currentUser.handle || '')}</div>
+          ${this.currentUser.email ? `<div class="profile-dropdown-email">${esc(this.currentUser.email)}</div>` : ''}
+        </div>
+        <a href="${esc(profileHref)}" class="profile-dropdown-item" id="btn-dropdown-view-profile" role="menuitem">
+          <span>View Profile</span>
+        </a>
+        <a href="#/settings" class="profile-dropdown-item" id="btn-dropdown-settings" role="menuitem">
+          <span>Settings</span>
+        </a>
+        <button type="button" class="profile-dropdown-item profile-dropdown-item-danger" id="btn-dropdown-logout" role="menuitem">
+          <span>Sign Out</span>
+        </button>
+      `;
+
+      const viewProf = document.getElementById('btn-dropdown-view-profile');
+      if (viewProf) viewProf.addEventListener('click', () => this.setProfileDropdownOpen(false));
+      const settingsLink = document.getElementById('btn-dropdown-settings');
+      if (settingsLink) settingsLink.addEventListener('click', () => this.setProfileDropdownOpen(false));
+      const logoutBtn = document.getElementById('btn-dropdown-logout');
+      if (logoutBtn) {
+        logoutBtn.addEventListener('click', () => this.logout());
+      }
+    } else {
+      dropdown.innerHTML = `
+        <div class="profile-dropdown-guest-note">
+          Sign in with Google to publish essays, follow writers, and join conversations.
+        </div>
+        <a href="login.html" class="profile-dropdown-item profile-dropdown-item-primary" id="btn-dropdown-login" role="menuitem">
+          <span>Login to READORA</span>
+        </a>
+        <a href="account.html" class="profile-dropdown-item" id="btn-dropdown-signup" role="menuitem" style="justify-content:center;">
+          <span>Create account</span>
+        </a>
+      `;
+    }
+  }
+
+  async logout() {
+    try {
+      await fetch(`${this.apiBase}/api/auth/logout`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include'
+      });
+    } catch (e) {}
+
+    this.token = null;
+    this.currentUser = null;
+    localStorage.removeItem('readora_token');
+    localStorage.removeItem('readora_current_user');
+
+    this.setProfileDropdownOpen(false);
+    this.updateUserUI();
+    this.renderProfileDropdown();
+
+    const notifBadge = document.getElementById('notif-badge');
+    const msgBadge = document.getElementById('msg-badge');
+    const mobMsgBadge = document.getElementById('mob-msg-badge');
+    if (notifBadge) notifBadge.style.display = 'none';
+    if (msgBadge) msgBadge.style.display = 'none';
+    if (mobMsgBadge) mobMsgBadge.style.display = 'none';
+
+    this.render();
+    this.handleRoute();
+    this.syncPostsWithBackend();
+    this.fetchFeaturedWriters();
+    this.showToast('Signed out of READORA.');
   }
 
   initTheme() {
@@ -705,42 +888,134 @@ class ReadoraApp {
     const callEndBtn = document.getElementById('btn-call-end');
     if (callEndBtn) callEndBtn.addEventListener('click', () => this.endCall());
 
-    // AI Assistant Panel Toggle (docked, does not float over content)
+    // AI Assistant Panel Toggle & Interactions
     const toggleAiBtn = document.getElementById('btn-toggle-ai-panel');
     const closeAiBtn = document.getElementById('btn-close-ai-panel');
+    const minimizeAiBtn = document.getElementById('btn-minimize-ai-panel');
+    const aiTriggerWrap = document.getElementById('readora-ai-trigger-wrap');
+    const sendAiBtn = document.getElementById('btn-send-ai-chat');
+    const aiInput = document.getElementById('ai-chat-input');
+    const aiChipsWrap = document.getElementById('readora-ai-chips');
+
+    const setAiPanelOpen = (isOpen) => {
+      if (!this.aiPanel) return;
+      this.aiPanel.classList.toggle('open', isOpen);
+      this.aiPanel.setAttribute('aria-hidden', String(!isOpen));
+      if (toggleAiBtn) toggleAiBtn.setAttribute('aria-expanded', String(isOpen));
+      if (aiTriggerWrap) aiTriggerWrap.classList.toggle('panel-open', isOpen);
+      if (isOpen && aiInput) {
+        setTimeout(() => aiInput.focus(), 120);
+      }
+    };
+
     if (toggleAiBtn && this.aiPanel) {
       toggleAiBtn.addEventListener('click', () => {
-        this.aiPanel.classList.toggle('open');
+        setAiPanelOpen(!this.aiPanel.classList.contains('open'));
       });
     }
     if (closeAiBtn && this.aiPanel) {
-      closeAiBtn.addEventListener('click', () => {
-        this.aiPanel.classList.remove('open');
-      });
+      closeAiBtn.addEventListener('click', () => setAiPanelOpen(false));
     }
+    if (minimizeAiBtn && this.aiPanel) {
+      minimizeAiBtn.addEventListener('click', () => setAiPanelOpen(false));
+    }
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.aiPanel && this.aiPanel.classList.contains('open')) {
+        setAiPanelOpen(false);
+      }
+    });
 
-    // AI Chat Input
-    const sendAiBtn = document.getElementById('btn-send-ai-chat');
-    const aiInput = document.getElementById('ai-chat-input');
-    if (sendAiBtn && aiInput) {
-      const doSend = () => {
-        const text = aiInput.value.trim();
-        if (!text) return;
-        this.appendAiMessage('user', text);
+    // AI Chat Input (auto-resize, Enter to send, Shift+Enter for newline, loading state)
+    this.isAiLoading = false;
+    this.updateAiInputState = () => {
+      if (!sendAiBtn || !aiInput) return;
+      const hasText = aiInput.value.trim().length > 0;
+      sendAiBtn.disabled = this.isAiLoading || !hasText;
+      sendAiBtn.classList.toggle('is-loading', this.isAiLoading);
+      aiInput.disabled = this.isAiLoading;
+      if (aiChipsWrap) {
+        aiChipsWrap.querySelectorAll('.readora-ai-chip').forEach((chip) => {
+          chip.disabled = this.isAiLoading;
+        });
+      }
+    };
+
+    const resizeAiInput = () => {
+      if (!aiInput) return;
+      aiInput.style.height = 'auto';
+      aiInput.style.height = `${Math.min(aiInput.scrollHeight, 112)}px`;
+    };
+
+    const submitAiPrompt = (rawText) => {
+      const text = (rawText || '').trim();
+      if (!text || this.isAiLoading) return;
+      if (aiChipsWrap) aiChipsWrap.classList.add('hidden');
+      this.appendAiMessage('user', text);
+      if (aiInput) {
         aiInput.value = '';
-        this.triggerAiResponse(text);
-      };
-      sendAiBtn.addEventListener('click', doSend);
+        resizeAiInput();
+      }
+      this.triggerAiResponse(text);
+    };
+
+    if (sendAiBtn && aiInput) {
+      sendAiBtn.addEventListener('click', () => submitAiPrompt(aiInput.value));
+      aiInput.addEventListener('input', () => {
+        resizeAiInput();
+        this.updateAiInputState();
+      });
       aiInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); doSend(); }
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          submitAiPrompt(aiInput.value);
+        }
+      });
+      this.updateAiInputState();
+    }
+
+    if (aiChipsWrap) {
+      aiChipsWrap.querySelectorAll('.readora-ai-chip').forEach((chip) => {
+        chip.addEventListener('click', () => {
+          const prompt = chip.getAttribute('data-prompt');
+          if (prompt) submitAiPrompt(prompt);
+        });
       });
     }
 
-    // User badge click -> redirect or modal
+    // User badge click -> fetch current auth state & toggle profile dropdown
     const userBadge = document.getElementById('user-profile-badge');
-    if (userBadge) {
-      userBadge.addEventListener('click', () => {
-        if (this.currentUser) {
+    const profileDropdown = document.getElementById('user-profile-dropdown');
+    if (userBadge && profileDropdown) {
+      userBadge.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const willOpen = !profileDropdown.classList.contains('open');
+        if (willOpen) {
+          await this.refreshAuthState({ force: !this.currentUser });
+          this.renderProfileDropdown();
+        }
+        this.setProfileDropdownOpen(willOpen);
+      });
+
+      document.addEventListener('click', (e) => {
+        if (!e.target.closest('#user-profile-menu-wrap')) {
+          this.setProfileDropdownOpen(false);
+        }
+      });
+
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && profileDropdown.classList.contains('open')) {
+          this.setProfileDropdownOpen(false);
+        }
+      });
+    }
+
+    // Mobile bottom bar Profile button -> navigate to user's profile or open login
+    const mobProfileBtn = document.getElementById('mob-nav-profile');
+    if (mobProfileBtn) {
+      mobProfileBtn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        await this.refreshAuthState({ force: !this.currentUser });
+        if (this.currentUser && this.currentUser.handle) {
           window.location.hash = profileLink(this.currentUser.handle);
         } else {
           window.location.href = 'login.html';
@@ -786,6 +1061,22 @@ class ReadoraApp {
       this.openFullArticle(postId);
       const feed = document.getElementById('feed-view');
       if (feed) feed.style.display = 'block';
+    } else if (hash === '#/profile' || hash === '#profile') {
+      if (this.currentUser && this.currentUser.handle) {
+        this.renderProfileView(this.currentUser.handle);
+      } else {
+        const profView = document.getElementById('profile-view');
+        if (profView) {
+          profView.style.display = 'block';
+          profView.innerHTML = `
+            <div class="editorial-empty-state" style="padding: 3rem 1rem;">
+              <h3 class="empty-state-title">Profile</h3>
+              <p class="empty-state-text">Sign in to view your READORA profile and published essays.</p>
+              <a href="login.html" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Login to READORA →</a>
+            </div>
+          `;
+        }
+      }
     } else if (m) {
       const handle = decodeURIComponent(m[2]);
       this.renderProfileView(handle);
@@ -880,6 +1171,9 @@ class ReadoraApp {
       : `<div class="lead-essay-visual">${this.renderTypographicCover(lead.title, lead.author, lead.category, true)}</div>`;
 
     const formattedDate = formatIndianDate(lead.createdAt || lead.timestamp);
+    const isLiked = Boolean(lead.likedByUser);
+    const isBookmarked = Boolean(lead.bookmarkedByUser);
+    const likesCount = Number(lead.likes || 0);
 
     this.leadContainer.innerHTML = `
       <div class="lead-essay-body">
@@ -895,9 +1189,24 @@ class ReadoraApp {
             <span class="essay-meta-dot">·</span>
             <span class="essay-readtime tabular-nums">${esc(lead.readTime || '8 min read')}</span>
           </div>
-          <button type="button" class="btn-lead-read" onclick="window.readoraApp.openFullArticle('${esc(lead.id)}')">
-            <span>${esc(t('read_essay', 'Read essay'))}</span> ➔
-          </button>
+          <div style="display:flex; align-items:center; gap:0.65rem;">
+            <button type="button" class="essay-action-like ${isLiked ? 'liked' : ''}"
+                    title="${isLiked ? 'Unlike essay' : 'Like essay'}"
+                    aria-pressed="${isLiked}"
+                    onclick="event.stopPropagation(); window.readoraApp.toggleLike('${esc(lead.id)}')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="${isLiked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.7"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
+              <span class="tabular-nums">${formatIndianNumber(likesCount)}</span>
+            </button>
+            <button type="button" class="essay-action-bookmark ${isBookmarked ? 'bookmarked' : ''}"
+                    title="${isBookmarked ? 'Remove bookmark' : 'Bookmark essay'}"
+                    aria-pressed="${isBookmarked}"
+                    onclick="event.stopPropagation(); window.readoraApp.toggleBookmark('${esc(lead.id)}')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.6"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+            </button>
+            <button type="button" class="btn-lead-read" onclick="window.readoraApp.openFullArticle('${esc(lead.id)}')">
+              <span>${esc(t('read_essay', 'Read essay'))}</span> ➔
+            </button>
+          </div>
         </div>
       </div>
     `;
@@ -918,14 +1227,17 @@ class ReadoraApp {
       ? `<img src="${esc(post.coverImage)}" class="essay-card-img-thumb" width="120" height="90" style="aspect-ratio:4/3;" alt="Thumb" loading="lazy" />`
       : this.renderTypographicCover(post.title, post.author, post.category, false);
 
-    const isBookmarked = post.bookmarkedByUser;
+    const isBookmarked = Boolean(post.bookmarkedByUser);
+    const isLiked = Boolean(post.likedByUser);
+    const likesCount = Number(post.likes || 0);
+    const displayTitle = post.title || (post.type === 'thought' ? 'Thought Reflection' : 'Untitled');
     const formattedDate = formatIndianDate(post.createdAt || post.timestamp);
 
     return `
       <article class="essay-card" data-id="${esc(post.id)}">
         <div class="essay-card-main">
-          <h3 class="essay-card-title" onclick="window.readoraApp.openFullArticle('${esc(post.id)}')">${esc(post.title)}</h3>
-          <p class="essay-card-deck">${esc(post.subtitle || post.excerpt)}</p>
+          <h3 class="essay-card-title" onclick="window.readoraApp.openFullArticle('${esc(post.id)}')">${esc(displayTitle)}</h3>
+          <p class="essay-card-deck">${esc(post.subtitle || post.excerpt || post.content)}</p>
           <div class="essay-card-meta">
             <a class="author-link" href="${profileLink(post.handle)}">${esc(post.author)}</a>
             <span class="essay-meta-dot">·</span>
@@ -935,8 +1247,17 @@ class ReadoraApp {
             <span class="essay-meta-dot">·</span>
             <span class="essay-topic-tag">${esc(post.category || 'General')}</span>
 
+            <button type="button" class="essay-action-like ${isLiked ? 'liked' : ''}"
+                    title="${isLiked ? 'Unlike essay' : 'Like essay'}"
+                    aria-pressed="${isLiked}"
+                    onclick="event.stopPropagation(); window.readoraApp.toggleLike('${esc(post.id)}')">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="${isLiked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.7"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
+              <span class="tabular-nums">${formatIndianNumber(likesCount)}</span>
+            </button>
+
             <button type="button" class="essay-action-bookmark ${isBookmarked ? 'bookmarked' : ''}" 
-                    title="Bookmark essay" 
+                    title="${isBookmarked ? 'Remove bookmark' : 'Bookmark essay'}"
+                    aria-pressed="${isBookmarked}"
                     onclick="event.stopPropagation(); window.readoraApp.toggleBookmark('${esc(post.id)}')">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.6"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
             </button>
@@ -992,11 +1313,22 @@ class ReadoraApp {
   renderWriters() {
     if (!this.writersContainer) return;
 
-    this.writersContainer.innerHTML = this.writers.map((w, idx) => `
+    if (!this.writers || this.writers.length === 0) {
+      this.writersContainer.innerHTML = `
+        <p style="font-size:0.84rem; color:var(--ink-muted); padding:0.4rem 0;">
+          ${this.writersLoaded ? 'No other registered writers yet.' : 'Loading writers...'}
+        </p>
+      `;
+      return;
+    }
+
+    this.writersContainer.innerHTML = this.writers.map((w, idx) => {
+      const followersLabel = w.readers || `${formatIndianNumber(Number(w.followers || 0))} ${Number(w.followers || 0) === 1 ? 'reader' : 'readers'}`;
+      return `
       <div class="writer-entry-row">
         <div class="writer-details">
           <a class="writer-name" href="${profileLink(w.handle)}">${esc(w.name)}</a>
-          <div class="writer-handle-meta">${esc(w.handle)} · <span class="tabular-nums">${esc(w.readers)}</span></div>
+          <div class="writer-handle-meta">${esc(w.handle)} · <span class="tabular-nums">${esc(followersLabel)}</span></div>
         </div>
         <button type="button" class="btn-follow-text ${w.isFollowing ? 'following' : ''}" 
                 aria-live="polite"
@@ -1005,7 +1337,8 @@ class ReadoraApp {
           ${w.isFollowing ? esc(t('following', 'Following')) : esc(t('follow', 'Follow'))}
         </button>
       </div>
-    `).join('');
+      `;
+    }).join('');
   }
 
   async toggleFollowWriter(idx) {
@@ -1018,7 +1351,8 @@ class ReadoraApp {
     }
 
     const wasFollowing = writer.isFollowing;
-    const targetUserId = writer.id || writer.handle;
+    const targetUserId = writer.id;
+    if (!targetUserId) return;
     const method = wasFollowing ? 'DELETE' : 'POST';
 
     // Optimistic UI update
@@ -1026,13 +1360,18 @@ class ReadoraApp {
     this.renderWriters();
 
     try {
-      const res = await fetch(`${this.apiBase}/api/users/${targetUserId}/follow`, {
+      const res = await fetch(`${this.apiBase}/api/users/${encodeURIComponent(targetUserId)}/follow`, {
         method,
-        headers: this.authHeaders()
+        headers: this.authHeaders(),
+        credentials: 'include'
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         writer.isFollowing = data.isFollowing;
+        if (typeof data.followersCount === 'number') {
+          writer.followers = data.followersCount;
+          writer.readers = `${formatIndianNumber(data.followersCount)} ${data.followersCount === 1 ? 'reader' : 'readers'}`;
+        }
         this.showToast(data.message || (data.isFollowing ? `Now following ${writer.name}` : `Unfollowed ${writer.name}`));
       } else {
         writer.isFollowing = wasFollowing;
@@ -1208,44 +1547,98 @@ class ReadoraApp {
   // ------------------------------------------------------------------------
   // FULL ESSAY READER MODAL
   // ------------------------------------------------------------------------
+  renderReaderCommentsList(post) {
+    const comments = post.comments || [];
+    if (comments.length === 0) {
+      return '<p style="color:var(--ink-muted); font-size:0.88rem; margin-top:0.5rem;">No reflections yet. Be the first to share a thoughtful response.</p>';
+    }
+    return comments.map(c => {
+      const canDelete = this.currentUser && (
+        (c.user_id && c.user_id === this.currentUser.id) ||
+        (post.author_id && post.author_id === this.currentUser.id)
+      );
+      const formattedTime = formatIndianDate(c.created_at) || 'Recently';
+      return `
+        <div class="reader-comment-entry" data-comment-id="${esc(c.id)}">
+          <div class="reader-comment-author-row">
+            <span class="reader-comment-author">${esc(c.author || c.name || 'Reader')}</span>
+            <div style="display:flex; align-items:center; gap:0.65rem;">
+              <span class="essay-date tabular-nums">${esc(formattedTime)}</span>
+              ${canDelete ? `<button type="button" class="btn-icon-quiet btn-delete-comment" style="font-size:0.75rem; color:var(--accent); padding:0.15rem 0.4rem;" onclick="window.readoraApp.deleteComment('${esc(post.id)}', '${esc(c.id)}')">Delete</button>` : ''}
+            </div>
+          </div>
+          <div class="reader-comment-body">${esc(c.text)}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  renderReaderActionBar(post) {
+    const isLiked = Boolean(post.likedByUser);
+    const isBookmarked = Boolean(post.bookmarkedByUser);
+    const likesCount = Number(post.likes || 0);
+    const bookmarksCount = Number(post.bookmarks || 0);
+    return `
+      <div class="reader-engagement-bar" id="reader-engagement-bar">
+        <button type="button" id="reader-btn-like" class="essay-action-like ${isLiked ? 'liked' : ''}"
+                aria-pressed="${isLiked}"
+                onclick="window.readoraApp.toggleLike('${esc(post.id)}')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="${isLiked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.7"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
+          <span>${isLiked ? 'Liked' : 'Like'}</span>
+          <span class="tabular-nums">(${formatIndianNumber(likesCount)})</span>
+        </button>
+        <button type="button" id="reader-btn-bookmark" class="essay-action-bookmark ${isBookmarked ? 'bookmarked' : ''}"
+                aria-pressed="${isBookmarked}"
+                onclick="window.readoraApp.toggleBookmark('${esc(post.id)}')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.6"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+          <span>${isBookmarked ? 'Saved' : 'Save'}</span>
+          <span class="tabular-nums">(${formatIndianNumber(bookmarksCount)})</span>
+        </button>
+      </div>
+    `;
+  }
+
   async openFullArticle(postId) {
     let post = this.posts.find(p => String(p.id) === String(postId));
-    if (!post) {
-      try {
-        const res = await fetch(`${this.apiBase}/api/posts/single/${encodeURIComponent(postId)}`, {
-          headers: this.authHeaders()
-        });
-        if (res.ok) {
-          const d = await res.json();
-          if (d && d.success && d.post) {
-            post = d.post;
-            this.posts.unshift(post);
-          }
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts/single/${encodeURIComponent(postId)}`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d && d.success && d.post) {
+          post = d.post;
+          const idx = this.posts.findIndex(p => String(p.id) === String(postId));
+          if (idx >= 0) this.posts[idx] = post;
+          else this.posts.unshift(post);
         }
-      } catch (e) {}
-    }
+      }
+    } catch (e) {}
+
     if (!post) return;
+    this.activeReaderPostId = post.id;
 
     if (!this.readerModal || !this.readerContainer) return;
 
     const navTitle = document.getElementById('reader-nav-title');
-    if (navTitle) navTitle.textContent = post.title;
-
-    const initials = (post.author || 'CR').split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
+    if (navTitle) navTitle.textContent = post.title || 'Essay';
 
     const markdownHtml = renderSafeMarkdown(post.content || post.excerpt);
+    const formattedDate = formatIndianDate(post.createdAt || post.timestamp) || 'Recently';
 
     this.readerContainer.innerHTML = `
       <article>
         <div class="reader-category-stamp">${esc(post.category || 'Essay')}</div>
-        <h1 class="reader-main-title">${esc(post.title)}</h1>
+        <h1 class="reader-main-title">${esc(post.title || (post.type === 'thought' ? 'Thought Reflection' : 'Essay'))}</h1>
         ${post.subtitle ? `<div class="reader-main-subtitle">${esc(post.subtitle)}</div>` : ''}
 
         <div class="reader-byline-bar">
           <div>
             By <a class="reader-byline-author author-link" href="${profileLink(post.handle)}">${esc(post.author)}</a>
             <span class="essay-meta-dot">·</span>
-            <span class="tabular-nums">${esc(post.timestamp || 'Recently')}</span>
+            <span class="tabular-nums">${esc(formattedDate)}</span>
           </div>
           <div class="tabular-nums">
             ${esc(post.readTime || '8 min read')}
@@ -1256,23 +1649,24 @@ class ReadoraApp {
           ${markdownHtml}
         </div>
 
+        ${this.renderReaderActionBar(post)}
+
         <div class="reader-discussion-section">
-          <h3 class="reader-discussion-title">Reader Reflections & Margin Notes</h3>
-          <div class="reader-comment-box">
-            <textarea id="reader-comment-input" class="reader-comment-input" placeholder="Add a thoughtful reflection to this essay..."></textarea>
-            <button type="button" class="btn-post-comment" onclick="window.readoraApp.addComment('${esc(post.id)}')">Post Reflection</button>
-          </div>
+          <h3 class="reader-discussion-title">Reader Reflections &amp; Margin Notes</h3>
+          ${this.currentUser ? `
+            <div class="reader-comment-box">
+              <textarea id="reader-comment-input" class="reader-comment-input" placeholder="Add a thoughtful reflection to this essay..."></textarea>
+              <button type="button" id="btn-post-comment" class="btn-post-comment" onclick="window.readoraApp.addComment('${esc(post.id)}')">Post Reflection</button>
+            </div>
+          ` : `
+            <div class="reader-comment-box" style="padding:1rem; border:1px solid var(--rule); border-radius:var(--radius-sm); display:flex; align-items:center; justify-content:space-between; gap:1rem; flex-wrap:wrap;">
+              <span style="font-size:0.88rem; color:var(--ink-muted);">Sign in with Google to add reflections, like, or save this essay.</span>
+              <a href="login.html" class="empty-state-action" style="text-decoration:none;">Login to READORA →</a>
+            </div>
+          `}
 
           <div class="reader-comments-stream" id="reader-comments-stream">
-            ${(post.comments || []).map(c => `
-              <div class="reader-comment-entry">
-                <div class="reader-comment-author-row">
-                  <span class="reader-comment-author">${esc(c.author || c.name || 'Reader')}</span>
-                  <span class="essay-date tabular-nums">${esc(c.created_at || 'Recently')}</span>
-                </div>
-                <div class="reader-comment-body">${esc(c.text)}</div>
-              </div>
-            `).join('')}
+            ${this.renderReaderCommentsList(post)}
           </div>
         </div>
       </article>
@@ -1280,6 +1674,13 @@ class ReadoraApp {
 
     this.readerModal.classList.add('active');
     this.readerModal.scrollTo({ top: 0, behavior: 'instant' });
+
+    // Record deduplicated article view
+    fetch(`${this.apiBase}/api/posts/${encodeURIComponent(post.id)}/view`, {
+      method: 'POST',
+      headers: this.authHeaders(),
+      credentials: 'include'
+    }).catch(() => {});
 
     // Track scroll for reading progress bar
     const bar = document.getElementById('reading-progress-bar');
@@ -1293,34 +1694,164 @@ class ReadoraApp {
     };
   }
 
-  addComment(postId) {
+  async addComment(postId) {
+    if (!this.currentUser) {
+      this.showToast('Please sign in to post a reflection.');
+      return;
+    }
+
     const input = document.getElementById('reader-comment-input');
-    if (!input || !input.value.trim()) return;
+    const postBtn = document.getElementById('btn-post-comment');
+    if (!input || !input.value.trim()) {
+      this.showToast('Please write a reflection before posting.');
+      return;
+    }
 
     const text = input.value.trim();
-    const post = this.posts.find(p => String(p.id) === String(postId));
-    if (post) {
-      if (!post.comments) post.comments = [];
-      post.comments.push({
-        id: 'c_' + Date.now(),
-        author: this.currentUser ? this.currentUser.name : 'Harsh Bansal',
-        text,
-        created_at: 'Just now'
+    if (postBtn) {
+      postBtn.disabled = true;
+      postBtn.textContent = 'Posting...';
+    }
+
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts/${encodeURIComponent(postId)}/comment`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ text })
       });
-      this.saveLocalPosts();
-      this.openFullArticle(postId);
-      this.showToast('Reflection posted.');
+      const data = await res.json();
+
+      if (res.ok && data.success && data.comment) {
+        const post = this.posts.find(p => String(p.id) === String(postId));
+        if (post) {
+          if (!Array.isArray(post.comments)) post.comments = [];
+          post.comments.push(data.comment);
+          const stream = document.getElementById('reader-comments-stream');
+          if (stream) stream.innerHTML = this.renderReaderCommentsList(post);
+        }
+        input.value = '';
+        this.showToast('Reflection posted.');
+      } else {
+        this.showToast(data.message || 'Failed to post reflection.');
+      }
+    } catch (err) {
+      this.showToast('Network error while posting reflection.');
+    } finally {
+      if (postBtn) {
+        postBtn.disabled = false;
+        postBtn.textContent = 'Post Reflection';
+      }
     }
   }
 
-  toggleBookmark(postId) {
-    const post = this.posts.find(p => String(p.id) === String(postId));
-    if (!post) return;
-    post.bookmarkedByUser = !post.bookmarkedByUser;
-    post.bookmarks = (post.bookmarks || 0) + (post.bookmarkedByUser ? 1 : -1);
-    this.saveLocalPosts();
-    this.render();
-    this.showToast(post.bookmarkedByUser ? 'Saved to reading list.' : 'Removed from reading list.');
+  async deleteComment(postId, commentId) {
+    if (!this.currentUser) {
+      this.showToast('Please sign in to delete reflections.');
+      return;
+    }
+    if (!confirm('Delete this reflection?')) return;
+
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts/comments/${encodeURIComponent(commentId)}`, {
+        method: 'DELETE',
+        headers: this.authHeaders(),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const post = this.posts.find(p => String(p.id) === String(postId));
+        if (post && Array.isArray(post.comments)) {
+          post.comments = post.comments.filter(c => String(c.id) !== String(commentId));
+          const stream = document.getElementById('reader-comments-stream');
+          if (stream) stream.innerHTML = this.renderReaderCommentsList(post);
+        }
+        this.showToast('Reflection deleted.');
+      } else {
+        this.showToast(data.message || 'Could not delete reflection.');
+      }
+    } catch (err) {
+      this.showToast('Network error while deleting reflection.');
+    }
+  }
+
+  async toggleLike(postId) {
+    if (!this.currentUser) {
+      this.showToast('Please sign in to like essays.');
+      return;
+    }
+    const key = String(postId);
+    if (this.pendingLikes.has(key)) return;
+    this.pendingLikes.add(key);
+
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts/${encodeURIComponent(postId)}/like`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const post = this.posts.find(p => String(p.id) === key);
+        if (post) {
+          post.likedByUser = Boolean(data.liked);
+          post.likes = Number(data.likes || 0);
+          if (this.readerModal && this.readerModal.classList.contains('active') && String(this.activeReaderPostId) === key) {
+            const bar = document.getElementById('reader-engagement-bar');
+            if (bar) bar.outerHTML = this.renderReaderActionBar(post);
+          }
+        }
+        this.render();
+        this.showToast(data.liked ? 'Essay liked.' : 'Like removed.');
+      } else {
+        this.showToast(data.message || 'Unable to update like.');
+      }
+    } catch (err) {
+      this.showToast('Network error while updating like.');
+    } finally {
+      this.pendingLikes.delete(key);
+    }
+  }
+
+  async toggleBookmark(postId) {
+    if (!this.currentUser) {
+      this.showToast('Please sign in to bookmark essays.');
+      return;
+    }
+    const key = String(postId);
+    if (this.pendingBookmarks.has(key)) return;
+    this.pendingBookmarks.add(key);
+
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts/${encodeURIComponent(postId)}/bookmark`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include'
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const post = this.posts.find(p => String(p.id) === key);
+        if (post) {
+          post.bookmarkedByUser = Boolean(data.bookmarked);
+          post.bookmarks = Number(data.bookmarks || 0);
+          if (this.readerModal && this.readerModal.classList.contains('active') && String(this.activeReaderPostId) === key) {
+            const bar = document.getElementById('reader-engagement-bar');
+            if (bar) bar.outerHTML = this.renderReaderActionBar(post);
+          }
+        }
+        this.render();
+        if (window.location.hash === '#/saved' || window.location.hash === '#saved') {
+          this.renderSaved();
+        }
+        this.showToast(data.bookmarked ? 'Saved to reading list.' : 'Removed from reading list.');
+      } else {
+        this.showToast(data.message || 'Unable to update bookmark.');
+      }
+    } catch (err) {
+      this.showToast('Network error while updating bookmark.');
+    } finally {
+      this.pendingBookmarks.delete(key);
+    }
   }
 
   // ------------------------------------------------------------------------
@@ -1426,65 +1957,61 @@ class ReadoraApp {
 
   async handlePublishEssay(e) {
     e.preventDefault();
+    if (!this.currentUser) {
+      this.showToast('Please sign in to publish essays.');
+      return;
+    }
+
     const title = document.getElementById('article-title-input').value.trim();
     const subtitle = document.getElementById('article-subtitle-input').value.trim();
     const category = document.getElementById('article-category-input').value;
     const coverImage = document.getElementById('article-cover-input').value.trim();
     const content = document.getElementById('article-body-input').value.trim();
+    const publishBtn = document.getElementById('btn-submit-publish');
 
     if (!title || !content) {
       this.showToast('Please provide both an essay title and prose content.');
       return;
     }
 
-    const words = (content.match(/\S+/g) || []).length;
-    const readTime = `${Math.max(1, Math.ceil(words / 180))} min read`;
-
-    const newEssay = {
-      id: 'essay_' + Date.now(),
-      type: 'article',
-      author_id: this.currentUser ? this.currentUser.id : 'usr_guest',
-      author: this.currentUser ? this.currentUser.name : 'Harsh Bansal',
-      handle: this.currentUser ? this.currentUser.handle : '@harshbansal',
-      avatar: this.currentUser ? this.currentUser.avatar : 'HB',
-      title,
-      subtitle,
-      excerpt: subtitle || (content.length > 160 ? content.substring(0, 160) + '...' : content),
-      content,
-      category: category || 'Philosophy',
-      readTime,
-      timestamp: 'Just now',
-      likes: 0,
-      bookmarks: 0,
-      coverImage,
-      comments: []
-    };
-
-    // Attempt backend sync
-    if (window.location.origin.startsWith('http')) {
-      try {
-        await fetch(`${this.apiBase}/api/posts/article`, {
-          method: 'POST',
-          headers: this.authHeaders(),
-          body: JSON.stringify({
-            title,
-            subtitle,
-            content,
-            category,
-            coverImage
-          })
-        });
-      } catch (err) {}
+    if (publishBtn) {
+      publishBtn.disabled = true;
+      publishBtn.textContent = 'Publishing...';
     }
 
-    this.posts.unshift(newEssay);
-    this.saveLocalPosts();
-    this.render();
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts/article`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({
+          title,
+          subtitle,
+          content,
+          category,
+          coverImage
+        })
+      });
+      const data = await res.json();
 
-    if (this.writeModal) this.writeModal.classList.remove('active');
-    document.getElementById('publish-article-form').reset();
-    this.showToast('Essay published successfully.');
-    this.openFullArticle(newEssay.id);
+      if (res.ok && data.success && data.post) {
+        this.posts.unshift(data.post);
+        this.render();
+        if (this.writeModal) this.writeModal.classList.remove('active');
+        document.getElementById('publish-article-form').reset();
+        this.showToast('Essay published successfully.');
+        this.openFullArticle(data.post.id);
+      } else {
+        this.showToast(data.message || 'Could not publish essay.');
+      }
+    } catch (err) {
+      this.showToast('Network error while publishing essay.');
+    } finally {
+      if (publishBtn) {
+        publishBtn.disabled = false;
+        publishBtn.textContent = 'Publish Essay';
+      }
+    }
   }
 
   // ------------------------------------------------------------------------
@@ -1500,7 +2027,37 @@ class ReadoraApp {
     container.scrollTop = container.scrollHeight;
   }
 
+  showAiTypingIndicator() {
+    const container = document.getElementById('ai-chat-messages');
+    if (!container) return null;
+    const existing = document.getElementById('ai-typing-indicator');
+    if (existing) existing.remove();
+    const typing = document.createElement('div');
+    typing.id = 'ai-typing-indicator';
+    typing.className = 'ai-bubble ai-bubble-bot ai-bubble-typing';
+    typing.setAttribute('aria-label', 'Readora AI is typing');
+    typing.innerHTML = '<div class="readora-ai-typing-dots"><span></span><span></span><span></span></div>';
+    container.appendChild(typing);
+    container.scrollTop = container.scrollHeight;
+    return typing;
+  }
+
   async triggerAiResponse(promptText) {
+    this.isAiLoading = true;
+    if (typeof this.updateAiInputState === 'function') this.updateAiInputState();
+    const typingEl = this.showAiTypingIndicator();
+
+    const finish = (replyText) => {
+      if (typingEl && typingEl.parentNode) typingEl.remove();
+      this.appendAiMessage('bot', replyText);
+      this.isAiLoading = false;
+      if (typeof this.updateAiInputState === 'function') this.updateAiInputState();
+      const inputEl = document.getElementById('ai-chat-input');
+      if (inputEl && this.aiPanel && this.aiPanel.classList.contains('open')) {
+        inputEl.focus();
+      }
+    };
+
     try {
       if (window.location.origin.startsWith('http')) {
         const res = await fetch(`${this.apiBase}/api/ai/chat`, {
@@ -1511,7 +2068,7 @@ class ReadoraApp {
         if (res.ok) {
           const data = await res.json();
           if (data.reply) {
-            this.appendAiMessage('bot', data.reply);
+            finish(data.reply);
             return;
           }
         }
@@ -1520,7 +2077,7 @@ class ReadoraApp {
 
     // Thoughtful contextual fallback
     setTimeout(() => {
-      this.appendAiMessage('bot', `Reflecting on "${promptText.substring(0, 30)}...": In long-form literature, this connects deeply to how quiet spaces and intentional composition allow complex arguments to unfold. Would you like me to recommend related essays from the archive?`);
+      finish(`Reflecting on "${promptText.substring(0, 30)}...": In long-form literature, this connects deeply to how quiet spaces and intentional composition allow complex arguments to unfold. Would you like me to recommend related essays from the archive?`);
     }, 450);
   }
 
@@ -1533,10 +2090,36 @@ class ReadoraApp {
     grid.innerHTML = this.posts.map(p => this.renderPostCard(p)).join('');
   }
 
-  renderSaved() {
+  async renderSaved() {
     const savedView = document.getElementById('saved-view');
     if (!savedView) return;
-    const bookmarked = this.posts.filter(p => p.bookmarkedByUser);
+
+    if (!this.currentUser) {
+      savedView.innerHTML = `
+        <div class="editorial-empty-state" style="padding: 3rem 1rem;">
+          <h3 class="empty-state-title">Saved Reading List</h3>
+          <p class="empty-state-text">Sign in with Google to view your saved essays across devices.</p>
+          <a href="login.html" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Login to READORA →</a>
+        </div>
+      `;
+      return;
+    }
+
+    let bookmarked = this.posts.filter(p => p.bookmarkedByUser);
+    try {
+      const res = await fetch(`${this.apiBase}/api/posts?savedOnly=true`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.success && Array.isArray(data.posts)) {
+          bookmarked = data.posts;
+        }
+      }
+    } catch (e) {}
+
     savedView.innerHTML = `
       <div style="padding-bottom:1.5rem; margin-bottom:1.5rem; border-bottom:1px solid var(--rule);">
         <h2 style="font-family:var(--font-serif); font-size:2rem; font-weight:500; margin-bottom:0.4rem;">Saved Reading List</h2>
@@ -1576,6 +2159,7 @@ class ReadoraApp {
 
     const name = profileData ? profileData.name : (authorEssays.length > 0 ? authorEssays[0].author : cleanHandle);
     const bio = (profileData && profileData.bio) ? profileData.bio : 'Writer and essayist contributing to long-form critical inquiry on Readora.';
+    const website = (profileData && profileData.website && safeUrl(profileData.website)) ? profileData.website : '';
     const initials = (name || 'CR').split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
     const avatarUrl = profileData && profileData.avatar_url ? profileData.avatar_url : null;
     const isMe = profileData ? profileData.isMe : (this.currentUser && this.currentUser.handle && this.currentUser.handle.toLowerCase() === cleanHandle.toLowerCase());
@@ -1600,9 +2184,21 @@ class ReadoraApp {
               <span class="tabular-nums">${formatIndianNumber(followers)} followers</span> · 
               <span class="tabular-nums">${formatIndianNumber(authorEssays.length)} essays</span>
             </div>
-            <p style="color:var(--ink-secondary); font-size:0.95rem; max-width:540px; line-height:1.55; margin-bottom:1rem;">
+            <p style="color:var(--ink-secondary); font-size:0.95rem; max-width:540px; line-height:1.55; margin-bottom:${website ? '0.5rem' : '1rem'};">
               ${esc(bio)}
             </p>
+            ${website ? `
+              <p style="font-size:0.85rem; margin-bottom:1rem;">
+                <a href="${esc(website)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:underline;">${esc(website)}</a>
+              </p>
+            ` : ''}
+            ${isMe ? `
+              <div style="margin-bottom:0.75rem;">
+                <a href="#/settings" class="btn-icon-quiet" style="display:inline-block; text-decoration:none; font-size:0.85rem; padding:0.42rem 0.9rem; border:1px solid var(--rule);">
+                  Edit Profile
+                </a>
+              </div>
+            ` : ''}
             ${!isMe && authorId ? `
               <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center;">
                 <button type="button" id="btn-profile-follow" class="btn-follow-text ${isFollowing ? 'following' : ''}"
@@ -1723,6 +2319,40 @@ class ReadoraApp {
         </p>
       </div>
 
+      <!-- Section: Edit Profile -->
+      <section style="margin-bottom:2.5rem; padding-bottom:2rem; border-bottom:1px solid var(--rule);">
+        <h3 style="font-family:var(--font-serif); font-size:1.4rem; font-weight:500; margin-bottom:1rem;">Profile Details</h3>
+        <form id="settings-profile-form" class="settings-profile-form" novalidate>
+          <div id="settings-profile-feedback" class="settings-feedback" style="display:none;"></div>
+          <div class="settings-form-grid">
+            <div class="settings-field">
+              <label for="settings-profile-name">Display Name</label>
+              <input type="text" id="settings-profile-name" maxlength="50" value="${esc(this.currentUser.name || '')}" required>
+            </div>
+            <div class="settings-field">
+              <label for="settings-profile-username">Username</label>
+              <div class="settings-username-wrap">
+                <span>@</span>
+                <input type="text" id="settings-profile-username" maxlength="25" value="${esc((this.currentUser.handle || '').replace(/^@/, ''))}" required>
+              </div>
+            </div>
+          </div>
+          <div class="settings-field" style="margin-top:0.85rem;">
+            <label for="settings-profile-bio">Bio</label>
+            <textarea id="settings-profile-bio" rows="3" maxlength="200" placeholder="Tell readers what you write about...">${esc(this.currentUser.bio || '')}</textarea>
+          </div>
+          <div class="settings-field" style="margin-top:0.85rem;">
+            <label for="settings-profile-website">Website</label>
+            <input type="url" id="settings-profile-website" maxlength="255" placeholder="https://your-website.com" value="${esc(this.currentUser.website || '')}">
+          </div>
+          <div style="margin-top:1rem;">
+            <button type="submit" id="btn-save-profile" class="btn-write-primary" style="padding:0.55rem 1.15rem; font-size:0.88rem;">
+              Save Profile
+            </button>
+          </div>
+        </form>
+      </section>
+
       <!-- Section: Profile Picture -->
       <section style="margin-bottom:2.5rem; padding-bottom:2rem; border-bottom:1px solid var(--rule);">
         <h3 style="font-family:var(--font-serif); font-size:1.4rem; font-weight:500; margin-bottom:1rem;">Profile Picture</h3>
@@ -1782,6 +2412,79 @@ class ReadoraApp {
       </section>
     `;
 
+    // Wire up Profile Details Form
+    const profileForm = document.getElementById('settings-profile-form');
+    if (profileForm) {
+      profileForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const nameInput = document.getElementById('settings-profile-name');
+        const usernameInput = document.getElementById('settings-profile-username');
+        const bioInput = document.getElementById('settings-profile-bio');
+        const websiteInput = document.getElementById('settings-profile-website');
+        const saveProfileBtn = document.getElementById('btn-save-profile');
+        const fbEl = document.getElementById('settings-profile-feedback');
+
+        const showProfileFeedback = (msg, isError) => {
+          if (!fbEl) return;
+          fbEl.textContent = msg;
+          fbEl.className = 'settings-feedback ' + (isError ? 'error' : 'success');
+          fbEl.style.display = 'block';
+        };
+
+        const name = nameInput ? nameInput.value.trim() : '';
+        const handle = usernameInput ? usernameInput.value.trim().replace(/^@+/, '').toLowerCase() : '';
+        const bio = bioInput ? bioInput.value.trim() : '';
+        const website = websiteInput ? websiteInput.value.trim() : '';
+
+        if (!name) {
+          showProfileFeedback('Display name cannot be empty.', true);
+          return;
+        }
+        if (!handle || !/^[a-z0-9_.]{3,25}$/.test(handle)) {
+          showProfileFeedback('Username must be 3-25 characters (letters, numbers, underscores, or dots).', true);
+          return;
+        }
+
+        if (saveProfileBtn) {
+          saveProfileBtn.disabled = true;
+          saveProfileBtn.textContent = 'Saving...';
+        }
+
+        try {
+          const res = await fetch(`${this.apiBase}/api/auth/profile`, {
+            method: 'PUT',
+            headers: this.authHeaders(),
+            credentials: 'include',
+            body: JSON.stringify({ name, handle, bio, website })
+          });
+          const data = await res.json();
+          if (res.ok && data.success && data.user) {
+            if (data.token) {
+              this.token = data.token;
+              localStorage.setItem('readora_token', data.token);
+            }
+            this.currentUser = { ...this.currentUser, ...data.user };
+            localStorage.setItem('readora_current_user', JSON.stringify(this.currentUser));
+            this.updateUserUI();
+            this.renderProfileDropdown();
+            this.syncPostsWithBackend();
+            this.fetchFeaturedWriters();
+            showProfileFeedback('Profile saved successfully.', false);
+            this.showToast('Profile updated.');
+          } else {
+            showProfileFeedback(data.message || 'Unable to update profile.', true);
+          }
+        } catch (err) {
+          showProfileFeedback('Network error while saving profile.', true);
+        } finally {
+          if (saveProfileBtn) {
+            saveProfileBtn.disabled = false;
+            saveProfileBtn.textContent = 'Save Profile';
+          }
+        }
+      });
+    }
+
     // Wire up Avatar File Input & Preview
     let pendingAvatarFile = null;
     const fileInput = document.getElementById('settings-avatar-file-input');
@@ -1818,7 +2521,8 @@ class ReadoraApp {
         try {
           const res = await fetch(`${this.apiBase}/api/users/avatar`, {
             method: 'POST',
-            headers: { 'Authorization': `Bearer ${this.token}` },
+            headers: this.authHeaders(false),
+            credentials: 'include',
             body: formData
           });
           const data = await res.json();
@@ -1903,15 +2607,10 @@ class ReadoraApp {
       }
     } catch (e) {}
 
-    // Logout
+    // Logout (clears server httpOnly session cookie + client storage + UI state immediately)
     const logoutBtn = document.getElementById('btn-settings-logout');
     if (logoutBtn) {
-      logoutBtn.addEventListener('click', () => {
-        localStorage.removeItem('readora_token');
-        localStorage.removeItem('readora_current_user');
-        window.location.hash = '#/';
-        window.location.reload();
-      });
+      logoutBtn.addEventListener('click', () => this.logout());
     }
   }
 

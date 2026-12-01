@@ -196,14 +196,14 @@ router.post('/:id/follow', authMiddleware, async (req, res) => {
     if (!existing) {
       const followId = `fol_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       await db.runAsync(
-        `INSERT INTO follows (id, follower_id, following_id, created_at) VALUES (?, ?, ?, datetime('now'))`,
+        `INSERT INTO follows (id, follower_id, following_id, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)`,
         [followId, followerId, targetUserId]
       );
 
       // Create notification
       const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       await db.runAsync(
-        `INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, message, payload, is_read, created_at) VALUES (?, ?, ?, ?, ?, 'follow', ?, ?, 0, datetime('now'))`,
+        `INSERT INTO notifications (id, user_id, actor_id, actor_name, actor_avatar, type, message, payload, is_read, created_at) VALUES (?, ?, ?, ?, ?, 'follow', ?, ?, 0, CURRENT_TIMESTAMP)`,
         [notifId, targetUserId, followerId, req.user.name, req.user.avatar || 'RD', `${req.user.name} started following you.`, JSON.stringify({ message: `${req.user.name} started following you.` })]
       );
     }
@@ -214,7 +214,7 @@ router.post('/:id/follow', authMiddleware, async (req, res) => {
       success: true,
       message: `You are now following ${targetUser.name}.`,
       isFollowing: true,
-      followersCount: followersCountRow ? followersCountRow.count : 0
+      followersCount: followersCountRow ? Number(followersCountRow.count) : 0
     });
   } catch (error) {
     console.error('Follow error:', error);
@@ -239,7 +239,7 @@ router.delete('/:id/follow', authMiddleware, async (req, res) => {
       success: true,
       message: 'Unfollowed successfully.',
       isFollowing: false,
-      followersCount: followersCountRow ? followersCountRow.count : 0
+      followersCount: followersCountRow ? Number(followersCountRow.count) : 0
     });
   } catch (error) {
     console.error('Unfollow error:', error);
@@ -299,10 +299,10 @@ router.post('/:id/block', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, message: 'You cannot block yourself.' });
     }
 
-    // Insert block record
+    // Insert block record (cross-DB safe via INSERT OR IGNORE translator + CURRENT_TIMESTAMP)
     await db.runAsync(`
       INSERT OR IGNORE INTO blocks (blocker_id, blocked_id, created_at)
-      VALUES (?, ?, datetime('now'))
+      VALUES (?, ?, CURRENT_TIMESTAMP)
     `, [blockerId, blockedId]);
 
     // Sever follow relationships both ways
