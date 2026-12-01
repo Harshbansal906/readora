@@ -642,14 +642,17 @@ function getGoogleOAuthConfig(req) {
   const isRenderHost = /\.onrender\.com$/i.test(host || '');
   const proto = forwardedProto || (isRenderHost ? 'https' : (req && req.protocol ? req.protocol : 'http'));
 
+  const isHttpUrl = (u) => /^https?:\/\/[^/\s]+/i.test(u);
   const isLoopbackUrl = (u) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(u);
   const isLocalHost = !host || /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
-  const usableExplicitCallback = (explicitCallback && (!isLoopbackUrl(explicitCallback) || isLocalHost))
-    ? explicitCallback
+  const validExplicitCallback = isHttpUrl(explicitCallback) ? explicitCallback : '';
+  const validServerUrl = isHttpUrl(serverUrl) && (!isLoopbackUrl(serverUrl) || isLocalHost) ? serverUrl : '';
+  const usableExplicitCallback = (validExplicitCallback && (!isLoopbackUrl(validExplicitCallback) || isLocalHost))
+    ? validExplicitCallback
     : '';
 
-  const derivedCallback = serverUrl
-    ? `${serverUrl}/api/auth/google/callback`
+  const derivedCallback = validServerUrl
+    ? `${validServerUrl}/api/auth/google/callback`
     : (host ? `${proto}://${host}/api/auth/google/callback` : 'http://localhost:5000/api/auth/google/callback');
 
   return {

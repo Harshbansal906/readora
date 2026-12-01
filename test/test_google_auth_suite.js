@@ -469,7 +469,13 @@ async function run() {
       cfgRes = await request('GET', '/api/auth/google/config', null, { Host: 'readora-app.onrender.com' });
       assert(cfgRes.status === 200 && cfgRes.data.callbackUrl === 'https://readora-app.onrender.com/api/auth/google/callback', `Expected Render HTTPS callback when localhost env is leaked, got ${cfgRes.data.callbackUrl}`);
 
+      // Guard against non-HTTP env values (e.g. accidental database URI) in GOOGLE_CALLBACK_URL
+      process.env.GOOGLE_CALLBACK_URL = 'postgresql://user:secret@host/db';
+      cfgRes = await request('GET', '/api/auth/google/config', null, { Host: 'readora-app.onrender.com' });
+      assert(cfgRes.status === 200 && cfgRes.data.callbackUrl === 'https://readora-app.onrender.com/api/auth/google/callback', `Expected Render HTTPS callback instead of non-HTTP URI, got ${cfgRes.data.callbackUrl}`);
+
       // Restore localhost behavior for localhost Host requests
+      process.env.GOOGLE_CALLBACK_URL = 'http://localhost:5000/api/auth/google/callback';
       cfgRes = await request('GET', '/api/auth/google/config');
       assert(cfgRes.status === 200 && cfgRes.data.callbackUrl === 'http://localhost:5000/api/auth/google/callback', `Expected localhost callback on localhost Host, got ${cfgRes.data.callbackUrl}`);
 
