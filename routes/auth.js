@@ -7,7 +7,15 @@ const dns = require('dns').promises;
 const rateLimit = require('express-rate-limit');
 const { OAuth2Client } = require('google-auth-library');
 const { db } = require('../db/database');
-const { authMiddleware, optionalAuthMiddleware, JWT_SECRET } = require('../middleware/authMiddleware');
+const {
+  authMiddleware,
+  optionalAuthMiddleware,
+  requirePostingAllowed,
+  resolveUserModerationState,
+  isConfiguredAdminEmail,
+  JWT_SECRET
+} = require('../middleware/authMiddleware');
+const { moderateText, enforceModerationOutcome } = require('../utils/moderation');
 const { sendVerificationEmail } = require('../utils/mailer');
 
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -310,19 +318,34 @@ router.post('/complete-signup', authLimiter, async (req, res) => {
     }
 
     const userId = 'usr_' + Date.now();
+    const cleanBioText = bio ? String(bio).trim() : 'Reader and creator on Readora.';
+    const profileCheck = await moderateText({
+      title: `${name} ${cleanHandle}`,
+      text: cleanBioText,
+      contentType: 'profile',
+      userId: null
+    });
+    if (!profileCheck.allowed) {
+      return res.status(profileCheck.severity === 'low' ? 400 : 403).json({
+        success: false,
+        message: profileCheck.reason || 'Profile name, username, or bio violates READORA safety guidelines.',
+        moderation: { severity: profileCheck.severity, category: profileCheck.category, action: 'edit_required' }
+      });
+    }
+
     const avatar = name.substring(0, 2).toUpperCase();
     const passwordHash = await bcrypt.hash(password, 10);
 
     await db.runAsync(`
       INSERT INTO users (id, name, email, handle, password_hash, avatar, bio)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [userId, name, cleanEmail, cleanHandle, passwordHash, avatar, bio || 'Reader and creator on Readora.']);
+    `, [userId, name, cleanEmail, cleanHandle, passwordHash, avatar, cleanBioText]);
 
     // Clear used OTPs
     await db.runAsync(`DELETE FROM otps WHERE LOWER(email) = ?`, [cleanEmail]);
 
     const token = jwt.sign(
-      { id: userId, name, email: cleanEmail, handle: cleanHandle, avatar },
+      { id: userId, name, email: cleanEmail, handle: cleanHandle, avatar, tv: 1 },
       JWT_SECRET,
       { expiresIn: '30d' }
     );
@@ -481,16 +504,31 @@ router.post('/signup', authLimiter, async (req, res) => {
 
     const userId = 'usr_' + Date.now();
     const cleanHandle = handle ? (handle.startsWith('@') ? handle : '@' + handle) : '@' + name.toLowerCase().replace(/\s+/g, '_');
+    const cleanBioText = bio ? String(bio).trim() : 'Reader and creator on Readora.';
+    const profileCheck = await moderateText({
+      title: `${name} ${cleanHandle}`,
+      text: cleanBioText,
+      contentType: 'profile',
+      userId: null
+    });
+    if (!profileCheck.allowed) {
+      return res.status(profileCheck.severity === 'low' ? 400 : 403).json({
+        success: false,
+        message: profileCheck.reason || 'Profile name, username, or bio violates READORA safety guidelines.',
+        moderation: { severity: profileCheck.severity, category: profileCheck.category, action: 'edit_required' }
+      });
+    }
+
     const avatar = name.substring(0, 2).toUpperCase();
     const passwordHash = await bcrypt.hash(password, 10);
 
     await db.runAsync(`
       INSERT INTO users (id, name, email, handle, password_hash, avatar, bio)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [userId, name, email.toLowerCase(), cleanHandle, passwordHash, avatar, bio || 'Reader and creator on Readora.']);
+    `, [userId, name, email.toLowerCase(), cleanHandle, passwordHash, avatar, cleanBioText]);
 
     const token = jwt.sign(
-      { id: userId, name, email: email.toLowerCase(), handle: cleanHandle, avatar },
+      { id: userId, name, email: email.toLowerCase(), handle: cleanHandle, avatar, tv: 1 },
       JWT_SECRET,
       { expiresIn: '30d' }
     );
@@ -541,8 +579,24 @@ router.post('/login', authLimiter, async (req, res) => {
       return res.status(401).json({ success: false, message: 'Invalid credentials. Incorrect password.' });
     }
 
+    const modState = await resolveUserModerationState(user.id);
+    if (modState && (modState.status === 'permanently_banned' || modState.status === 'temporarily_suspended')) {
+      const appealToken = jwt.sign({ id: user.id, appealOnly: true, tv: modState.tokenVersion || 1 }, JWT_SECRET, { expiresIn: '2h' });
+      return res.status(403).json({
+        success: false,
+        suspended: true,
+        moderationStatus: modState.status,
+        reason: modState.suspensionReason || 'Account restricted for violating safety policies.',
+        suspendedUntil: modState.suspendedUntil,
+        appealToken,
+        message: modState.status === 'permanently_banned'
+          ? `Account permanently banned. Reason: ${modState.suspensionReason || 'Severe policy violation.'}`
+          : `Account temporarily suspended${modState.suspendedUntil ? ` until ${modState.suspendedUntil}` : ''}. Reason: ${modState.suspensionReason || 'Policy violation.'}`
+      });
+    }
+
     const token = jwt.sign(
-      { id: user.id, name: user.name, email: user.email, handle: user.handle, avatar: user.avatar },
+      { id: user.id, name: user.name, email: user.email, handle: user.handle, avatar: user.avatar, tv: Number(user.token_version || 1) },
       JWT_SECRET,
       { expiresIn: '30d' }
     );
@@ -758,13 +812,19 @@ function sanitizeUserResponse(user) {
     email_verified: Boolean(user.email_verified),
     onboarding_completed: user.onboarding_completed === undefined || user.onboarding_completed === null
       ? true
-      : Boolean(Number(user.onboarding_completed))
+      : Boolean(Number(user.onboarding_completed)),
+    moderation_status: user.moderation_status || 'active',
+    suspension_reason: user.suspension_reason || null,
+    suspended_until: user.suspended_until || null,
+    restricted_until: user.restricted_until || null,
+    violation_count: Number(user.violation_count || 0),
+    is_admin: Number(user.is_admin) === 1 || isConfiguredAdminEmail(user.email)
   };
 }
 
 function issueAuthSession(req, res, user) {
   const token = jwt.sign(
-    { id: user.id, name: user.name, email: user.email, handle: user.handle, avatar: user.avatar },
+    { id: user.id, name: user.name, email: user.email, handle: user.handle, avatar: user.avatar, tv: Number(user.token_version || 1) },
     JWT_SECRET,
     { expiresIn: '30d' }
   );
@@ -968,6 +1028,16 @@ router.get('/google/callback', async (req, res) => {
 
     const googleProfile = await verifyGoogleIdToken(tokens.id_token, cfg.clientId);
     const { user, needsOnboarding } = await findOrCreateGoogleUser(googleProfile);
+
+    const modState = await resolveUserModerationState(user.id);
+    if (modState && (modState.status === 'permanently_banned' || modState.status === 'temporarily_suspended')) {
+      const appealToken = jwt.sign({ id: user.id, appealOnly: true, tv: modState.tokenVersion || 1 }, JWT_SECRET, { expiresIn: '2h' });
+      const msg = modState.status === 'permanently_banned'
+        ? `Your account has been permanently banned. Reason: ${modState.suspensionReason || 'Severe safety violation.'}`
+        : `Your account is temporarily suspended${modState.suspendedUntil ? ` until ${modState.suspendedUntil}` : ''}. Reason: ${modState.suspensionReason || 'Safety policy violation.'}`;
+      return res.redirect(`/login?suspended=1&status=${encodeURIComponent(modState.status)}&until=${encodeURIComponent(modState.suspendedUntil || '')}&appealToken=${encodeURIComponent(appealToken)}&error=${encodeURIComponent(msg)}`);
+    }
+
     issueAuthSession(req, res, user);
 
     return res.redirect(needsOnboarding ? '/onboarding' : '/');
@@ -1002,6 +1072,19 @@ router.post('/google', authLimiter, async (req, res) => {
 
     const googleProfile = await verifyGoogleIdToken(credential, cfg.clientId);
     const { user, needsOnboarding } = await findOrCreateGoogleUser(googleProfile);
+    const modState = await resolveUserModerationState(user.id);
+    if (modState && (modState.status === 'permanently_banned' || modState.status === 'temporarily_suspended')) {
+      const appealToken = jwt.sign({ id: user.id, appealOnly: true, tv: modState.tokenVersion || 1 }, JWT_SECRET, { expiresIn: '2h' });
+      return res.status(403).json({
+        success: false,
+        suspended: true,
+        moderationStatus: modState.status,
+        reason: modState.suspensionReason || 'Account restricted for violating safety policies.',
+        suspendedUntil: modState.suspendedUntil,
+        appealToken,
+        message: 'Your account is currently suspended or banned.'
+      });
+    }
     const { token, csrfToken } = issueAuthSession(req, res, user);
 
     res.json({
@@ -1025,7 +1108,7 @@ router.post('/google', authLimiter, async (req, res) => {
 });
 
 // POST /api/auth/onboarding - Complete profile setup (unique username + editable display name) for new Google users
-router.post('/onboarding', authMiddleware, async (req, res) => {
+router.post('/onboarding', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const userId = req.user.id;
     const rawName = req.body && req.body.name;
@@ -1070,6 +1153,27 @@ router.post('/onboarding', authMiddleware, async (req, res) => {
       return res.status(404).json({ success: false, message: 'User not found.' });
     }
 
+    const modVerdict = await moderateText({
+      title: `${cleanName} ${cleanHandle}`,
+      text: '',
+      contentType: 'profile',
+      userId
+    });
+    if (!modVerdict.allowed) {
+      const outcome = await enforceModerationOutcome({
+        userId,
+        contentType: 'profile',
+        contentId: userId,
+        rawExcerpt: `${cleanName} (${cleanHandle})`,
+        verdict: modVerdict
+      });
+      return res.status(outcome.httpStatus).json({
+        success: false,
+        message: modVerdict.reason || 'Name or username violates READORA community safety guidelines.',
+        moderation: outcome
+      });
+    }
+
     const initials = buildInitials(cleanName, existingUser.email);
 
     await db.runAsync(
@@ -1106,7 +1210,7 @@ router.post('/onboarding', authMiddleware, async (req, res) => {
 router.get('/me', authMiddleware, async (req, res) => {
   try {
     const user = await db.getAsync(
-      `SELECT id, name, email, handle, avatar, avatar_url, bio, website, preferences_json, auth_provider, email_verified, onboarding_completed, created_at FROM users WHERE id = ?`,
+      `SELECT id, name, email, handle, avatar, avatar_url, bio, website, preferences_json, auth_provider, email_verified, onboarding_completed, moderation_status, suspension_reason, suspended_until, restricted_until, violation_count, is_admin, created_at FROM users WHERE id = ?`,
       [req.user.id]
     );
     if (!user) {
@@ -1134,6 +1238,12 @@ router.get('/me', authMiddleware, async (req, res) => {
         onboarding_completed: user.onboarding_completed === undefined || user.onboarding_completed === null
           ? true
           : Boolean(Number(user.onboarding_completed)),
+        moderation_status: user.moderation_status || 'active',
+        suspension_reason: user.suspension_reason || null,
+        suspended_until: user.suspended_until || null,
+        restricted_until: user.restricted_until || null,
+        violation_count: Number(user.violation_count || 0),
+        is_admin: Boolean((req.userModeration && req.userModeration.isAdmin) || Number(user.is_admin) === 1 || isConfiguredAdminEmail(user.email)),
         preferences,
         stats: {
           thoughts: thoughtsCount ? thoughtsCount.count : 0,
@@ -1150,7 +1260,7 @@ router.get('/me', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/auth/profile - Update user profile (name, username/handle, bio, avatar, website)
-router.put('/profile', authMiddleware, async (req, res) => {
+router.put('/profile', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const { name, bio, avatar, website } = req.body;
     const rawHandle = req.body.handle !== undefined ? req.body.handle : req.body.username;
@@ -1226,6 +1336,27 @@ router.put('/profile', authMiddleware, async (req, res) => {
 
     const cleanAvatar = avatar || buildInitials(cleanName, currentUser.email);
 
+    const modVerdict = await moderateText({
+      title: `${cleanName} ${nextHandle}`,
+      text: `${cleanBio}\n${cleanWebsite}`.trim(),
+      contentType: 'profile',
+      userId
+    });
+    if (!modVerdict.allowed) {
+      const outcome = await enforceModerationOutcome({
+        userId,
+        contentType: 'profile',
+        contentId: userId,
+        rawExcerpt: `${cleanName} (${nextHandle}) | ${cleanBio}`.slice(0, 280),
+        verdict: modVerdict
+      });
+      return res.status(outcome.httpStatus).json({
+        success: false,
+        message: modVerdict.reason || 'Profile updates violate READORA community safety guidelines.',
+        moderation: outcome
+      });
+    }
+
     await db.runAsync(
       `UPDATE users SET name = ?, handle = ?, bio = ?, avatar = ?, website = ? WHERE id = ?`,
       [cleanName, nextHandle, cleanBio, cleanAvatar, cleanWebsite, userId]
@@ -1239,7 +1370,7 @@ router.put('/profile', authMiddleware, async (req, res) => {
     await db.runAsync(`UPDATE comments SET author_name = ? WHERE user_id = ?`, [cleanName, userId]);
 
     const updatedUser = await db.getAsync(
-      `SELECT id, name, email, handle, avatar, avatar_url, bio, website, preferences_json, auth_provider, email_verified, onboarding_completed, created_at FROM users WHERE id = ?`,
+      `SELECT id, name, email, handle, avatar, avatar_url, bio, website, preferences_json, auth_provider, email_verified, onboarding_completed, moderation_status, suspension_reason, suspended_until, restricted_until, violation_count, token_version, is_admin, created_at FROM users WHERE id = ?`,
       [userId]
     );
 
@@ -1256,10 +1387,14 @@ router.put('/profile', authMiddleware, async (req, res) => {
       token,
       user: {
         ...updatedUser,
+        token_version: undefined,
         email_verified: Boolean(updatedUser.email_verified),
         onboarding_completed: updatedUser.onboarding_completed === undefined || updatedUser.onboarding_completed === null
           ? true
           : Boolean(Number(updatedUser.onboarding_completed)),
+        moderation_status: updatedUser.moderation_status || 'active',
+        violation_count: Number(updatedUser.violation_count || 0),
+        is_admin: Number(updatedUser.is_admin) === 1 || isConfiguredAdminEmail(updatedUser.email),
         preferences
       }
     });

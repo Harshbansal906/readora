@@ -62,6 +62,7 @@
         <a href="#/connections" id="nav-connections-btn" class="nav-text-link">Connections</a>
         <a href="#/saved" id="nav-saved-btn" class="nav-text-link">Saved</a>
         <a href="#/settings" id="nav-settings-btn" class="nav-text-link">Settings</a>
+        <a href="#/moderation" id="nav-moderation-btn" class="nav-text-link" style="display:none;">Moderation</a>
 
         <!-- Theme Toggle -->
         <button id="btn-theme-toggle" class="btn-icon-quiet" title="Toggle Light / Inverted Dark Mode"
@@ -138,6 +139,9 @@
     <!-- Wide Main Essay Column -->
     <section class="essay-column">
 
+      <!-- Account Safety / Warning / Restriction / Suspension Banner -->
+      <div id="account-safety-banner" class="account-safety-banner" style="display:none;"></div>
+
       <!-- Creator Profile View (populated on route #/u/:handle) -->
       <div id="profile-view" class="profile-view" style="display:none;"></div>
 
@@ -166,6 +170,9 @@
 
       <!-- Connections View (populated on route #/connections) -->
       <div id="connections-view" class="connections-view" style="display:none;"></div>
+
+      <!-- Admin Moderation Dashboard View (populated on route #/moderation) -->
+      <div id="moderation-view" class="moderation-view" style="display:none;"></div>
 
       <!-- Main Publication Feed View -->
       <div id="feed-view" class="feed-view">
@@ -322,6 +329,8 @@
 
       <form id="publish-article-form" style="display:flex; flex-direction:column; flex:1; overflow:hidden;">
         <input type="hidden" id="editing-article-id" value="">
+
+        <div id="write-moderation-feedback" class="moderation-inline-alert" style="display:none;"></div>
 
         <div class="manuscript-body-scroll">
           <div class="manuscript-form-group">
@@ -560,6 +569,63 @@
     </a>
   </nav>
 
+  <!-- Content Reporting Modal -->
+  <div id="report-modal" class="modal-scrim" role="dialog" aria-modal="true" aria-label="Report Content">
+    <div class="manuscript-card" style="max-width:480px; width:92%; max-height:90vh;">
+      <div class="manuscript-header">
+        <h2 class="manuscript-title" style="font-size:1.25rem;">Report Content</h2>
+        <button type="button" class="btn-icon-quiet modal-close-btn" aria-label="Close report modal">✕</button>
+      </div>
+      <form id="report-content-form" style="padding:1.25rem; display:flex; flex-direction:column; gap:0.9rem;">
+        <p id="report-target-label" style="font-size:0.85rem; color:var(--ink-muted); margin:0;"></p>
+        <div>
+          <label for="report-category-select" class="manuscript-label">Violation Category</label>
+          <select id="report-category-select" class="manuscript-input" required>
+            <option value="abusive_language">Abusive or Insulting Language</option>
+            <option value="harassment">Harassment or Bullying</option>
+            <option value="hate_speech">Hate Speech or Discrimination</option>
+            <option value="sexual_content">Sexually Explicit Content</option>
+            <option value="violence">Violent Threats or Harm</option>
+            <option value="spam">Spam or Malicious Promotion</option>
+            <option value="other">Other Policy Violation</option>
+          </select>
+        </div>
+        <div>
+          <label for="report-details-input" class="manuscript-label">Additional Details (Optional)</label>
+          <textarea id="report-details-input" class="manuscript-input" rows="3" maxlength="1000"
+            placeholder="Share brief context for moderators..."></textarea>
+        </div>
+        <div style="display:flex; justify-content:flex-end; gap:0.65rem; margin-top:0.3rem;">
+          <button type="button" class="btn-secondary-quiet modal-close-btn">Cancel</button>
+          <button type="submit" id="btn-submit-report" class="btn-write-primary">Submit Report</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Moderation Appeal Modal -->
+  <div id="appeal-modal" class="modal-scrim" role="dialog" aria-modal="true" aria-label="Moderation Appeal">
+    <div class="manuscript-card" style="max-width:520px; width:92%; max-height:90vh; overflow-y:auto;">
+      <div class="manuscript-header">
+        <h2 class="manuscript-title" style="font-size:1.25rem;">Account Safety &amp; Appeals</h2>
+        <button type="button" class="btn-icon-quiet modal-close-btn" aria-label="Close appeal modal">✕</button>
+      </div>
+      <div style="padding:1.25rem;">
+        <div id="appeal-modal-status" class="moderation-inline-alert" style="margin-bottom:1rem;"></div>
+        <div id="appeal-modal-history" style="margin-bottom:1rem;"></div>
+        <form id="submit-appeal-form" style="display:flex; flex-direction:column; gap:0.75rem;">
+          <label for="appeal-modal-reason" class="manuscript-label">Appeal Explanation</label>
+          <textarea id="appeal-modal-reason" class="manuscript-input" rows="4" maxlength="2000"
+            placeholder="Explain why you believe this moderation decision should be reconsidered (min 10 characters)..." required></textarea>
+          <div style="display:flex; justify-content:flex-end; gap:0.65rem;">
+            <button type="button" class="btn-secondary-quiet modal-close-btn">Close</button>
+            <button type="submit" id="btn-submit-appeal" class="btn-write-primary">Submit Appeal</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <!-- LiveKit Audio / Video Call Panel (Phase 8) -->
   <div id="call-modal" class="modal-scrim" role="dialog" aria-modal="true" aria-label="Audio Video Call">
     <div class="manuscript-card" style="max-width: 480px; text-align:center;">
@@ -605,7 +671,7 @@
   </div>
 
   <!-- Core Application Script -->
-  <script src="app.js?v=4" defer></script>
+  <script src="app.js?v=5" defer></script>
 
 </body>
 

@@ -780,16 +780,94 @@ class ReadoraApp {
     const badge = document.getElementById('user-profile-badge');
     const avatar = document.getElementById('user-avatar-text');
     const nameLabel = document.getElementById('user-display-name');
+    const modNavBtn = document.getElementById('nav-moderation-btn');
 
     if (this.currentUser) {
       const initials = this.currentUser.avatar || (this.currentUser.name || 'CR').substring(0, 2).toUpperCase();
       if (avatar) avatar.textContent = initials;
       if (nameLabel) nameLabel.textContent = (this.currentUser.name || this.currentUser.handle || 'Profile').split(' ')[0];
       if (badge) badge.title = `${this.currentUser.name} (${this.currentUser.handle})`;
+      if (modNavBtn) modNavBtn.style.display = this.currentUser.is_admin ? '' : 'none';
     } else {
       if (avatar) avatar.textContent = '·';
       if (nameLabel) nameLabel.textContent = 'Account';
       if (badge) badge.title = 'Login to READORA';
+      if (modNavBtn) modNavBtn.style.display = 'none';
+    }
+    this.renderAccountSafetyBanner();
+  }
+
+  renderAccountSafetyBanner() {
+    const banner = document.getElementById('account-safety-banner');
+    if (!banner) return;
+    if (!this.currentUser) {
+      banner.style.display = 'none';
+      banner.innerHTML = '';
+      return;
+    }
+
+    const status = this.currentUser.moderation_status || 'active';
+    const restrictedUntil = this.currentUser.restricted_until ? new Date(this.currentUser.restricted_until) : null;
+    const isRestricted = restrictedUntil && !isNaN(restrictedUntil.getTime()) && restrictedUntil.getTime() > Date.now();
+
+    if (status === 'active' && !isRestricted) {
+      banner.style.display = 'none';
+      banner.innerHTML = '';
+      return;
+    }
+
+    let severityClass = 'severity-medium';
+    let heading = 'Account Safety Warning';
+    let detail = this.currentUser.suspension_reason || 'Please review READORA community guidelines before posting.';
+
+    if (isRestricted) {
+      heading = 'Posting Temporarily Restricted';
+      detail = `Due to repeated policy violations, posting/messaging is restricted until ${restrictedUntil.toLocaleString()}.`;
+    } else if (status === 'temporarily_suspended') {
+      severityClass = 'severity-high';
+      const untilTxt = this.currentUser.suspended_until ? ` until ${new Date(this.currentUser.suspended_until).toLocaleString()}` : '';
+      heading = `Account Temporarily Suspended${untilTxt}`;
+    } else if (status === 'permanently_banned') {
+      severityClass = 'severity-critical';
+      heading = 'Account Permanently Banned';
+    }
+
+    banner.className = `account-safety-banner ${severityClass}`;
+    banner.style.display = 'flex';
+    banner.innerHTML = `
+      <div>
+        <div style="font-weight:600; font-size:0.9rem; color:var(--accent);">${esc(heading)}</div>
+        <div style="font-size:0.84rem; color:var(--ink-secondary); margin-top:0.15rem;">${esc(detail)}</div>
+      </div>
+      <div style="display:flex; gap:0.5rem; align-items:center;">
+        <button type="button" class="btn-secondary-quiet" style="font-size:0.82rem; padding:0.4rem 0.8rem;"
+                onclick="window.readoraApp.openAppealModal()">
+          Appeal / Review Status
+        </button>
+      </div>
+    `;
+  }
+
+  showModerationFeedback(message, moderationData, targetElId = null) {
+    const cleanMsg = message || 'This action could not be completed due to community safety guidelines.';
+    const sev = moderationData && moderationData.severity ? ` [${String(moderationData.severity).toUpperCase()}]` : '';
+    const extraHint = moderationData && moderationData.severity === 'low'
+      ? ' Please edit your content and try again.'
+      : (moderationData && (moderationData.userStatus === 'temporarily_suspended' || moderationData.userStatus === 'permanently_banned')
+        ? ' Your account access has been restricted; you can submit an appeal from Account Safety.'
+        : '');
+
+    if (targetElId) {
+      const box = document.getElementById(targetElId);
+      if (box) {
+        box.style.display = 'block';
+        box.innerHTML = `<strong>Safety Notice${esc(sev)}:</strong> ${esc(cleanMsg + extraHint)}`;
+      }
+    }
+
+    this.showToast(cleanMsg);
+    if (moderationData && (moderationData.userStatus === 'temporarily_suspended' || moderationData.userStatus === 'permanently_banned' || moderationData.restrictedUntil)) {
+      this.refreshAuthState({ force: true });
     }
   }
 
@@ -823,6 +901,11 @@ class ReadoraApp {
         <a href="#/settings" class="profile-dropdown-item" id="btn-dropdown-settings" role="menuitem">
           <span>Settings</span>
         </a>
+        ${this.currentUser.is_admin ? `
+          <a href="#/moderation" class="profile-dropdown-item" id="btn-dropdown-moderation" role="menuitem">
+            <span>Moderation Dashboard</span>
+          </a>
+        ` : ''}
         <button type="button" class="profile-dropdown-item profile-dropdown-item-danger" id="btn-dropdown-logout" role="menuitem">
           <span>Sign Out</span>
         </button>
@@ -834,6 +917,8 @@ class ReadoraApp {
       if (connLink) connLink.addEventListener('click', () => this.setProfileDropdownOpen(false));
       const settingsLink = document.getElementById('btn-dropdown-settings');
       if (settingsLink) settingsLink.addEventListener('click', () => this.setProfileDropdownOpen(false));
+      const modLink = document.getElementById('btn-dropdown-moderation');
+      if (modLink) modLink.addEventListener('click', () => this.setProfileDropdownOpen(false));
       const logoutBtn = document.getElementById('btn-dropdown-logout');
       if (logoutBtn) {
         logoutBtn.addEventListener('click', () => this.logout());
@@ -1052,6 +1137,22 @@ class ReadoraApp {
     const callEndBtn = document.getElementById('btn-call-end');
     if (callEndBtn) callEndBtn.addEventListener('click', () => this.endCall());
 
+    const reportForm = document.getElementById('report-content-form');
+    if (reportForm) {
+      reportForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        this.submitReport();
+      });
+    }
+
+    const appealForm = document.getElementById('submit-appeal-form');
+    if (appealForm) {
+      appealForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        this.submitAppeal();
+      });
+    }
+
     // AI Assistant Panel Toggle & Interactions
     const toggleAiBtn = document.getElementById('btn-toggle-ai-panel');
     const closeAiBtn = document.getElementById('btn-close-ai-panel');
@@ -1210,7 +1311,7 @@ class ReadoraApp {
     const isModalOverlayRoute = Boolean(artM || hash === '#/write' || hash === '#write' || hash === '#/notifications' || hash === '#notifications');
     const prevBaseViewId = this.lastBaseViewId || 'feed-view';
 
-    ['feed-view', 'explore-view', 'saved-view', 'dashboard-view', 'settings-view', 'profile-view', 'messages-view', 'connections-view'].forEach(id => {
+    ['feed-view', 'explore-view', 'saved-view', 'dashboard-view', 'settings-view', 'profile-view', 'messages-view', 'connections-view', 'moderation-view'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
     });
@@ -1280,6 +1381,11 @@ class ReadoraApp {
       if (sett) sett.style.display = 'block';
       this.renderSettings();
       this.applyNavigationScroll(navCtx);
+    } else if (hash === '#/moderation' || hash === '#moderation') {
+      this.lastBaseViewId = 'moderation-view';
+      const modView = document.getElementById('moderation-view');
+      if (modView) modView.style.display = 'block';
+      this.renderModerationView(navCtx);
     } else if (hash === '#/notifications' || hash === '#notifications') {
       const baseEl = document.getElementById(prevBaseViewId) || document.getElementById('feed-view');
       if (baseEl) baseEl.style.display = 'block';
@@ -1309,6 +1415,7 @@ class ReadoraApp {
     const connections = document.getElementById('nav-connections-btn');
     const saved = document.getElementById('nav-saved-btn');
     const settings = document.getElementById('nav-settings-btn');
+    const moderation = document.getElementById('nav-moderation-btn');
     const messages = document.getElementById('nav-messages-btn');
     const mobMessages = document.getElementById('mob-nav-messages');
 
@@ -1317,6 +1424,7 @@ class ReadoraApp {
     if (connections) connections.classList.toggle('active', /^#\/?(connections|requests)/.test(hash));
     if (saved) saved.classList.toggle('active', hash === '#/saved' || hash === '#saved');
     if (settings) settings.classList.toggle('active', hash === '#/settings' || hash === '#settings');
+    if (moderation) moderation.classList.toggle('active', hash === '#/moderation' || hash === '#moderation');
     if (messages) messages.classList.toggle('active', /^#\/?(messages|message)/.test(hash));
     if (mobMessages) mobMessages.classList.toggle('active', /^#\/?(messages|message)/.test(hash));
   }
@@ -1456,6 +1564,12 @@ class ReadoraApp {
                     onclick="event.stopPropagation(); window.readoraApp.toggleBookmark('${esc(post.id)}')">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="${isBookmarked ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.6"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
             </button>
+            ${(!this.currentUser || this.currentUser.id !== post.author_id) ? `
+              <button type="button" class="btn-report-inline" title="Report post"
+                      onclick="event.stopPropagation(); window.readoraApp.openReportModal('${esc(post.type === 'image' ? 'image' : 'article')}', '${esc(post.id)}', '${esc(displayTitle)}')">
+                🚩 Report
+              </button>
+            ` : ''}
           </div>
         </div>
         <div onclick="window.readoraApp.openFullArticle('${esc(post.id)}')">
@@ -1794,6 +1908,7 @@ class ReadoraApp {
             ${authorMarkup}
             <div style="display:flex; align-items:center; gap:0.65rem;">
               <span class="essay-date tabular-nums">${esc(formattedTime)}</span>
+              ${(!this.currentUser || this.currentUser.id !== c.user_id) ? `<button type="button" class="btn-report-inline" title="Report reflection" onclick="window.readoraApp.openReportModal('comment', '${esc(c.id)}', 'Comment by ${esc(c.author || c.name || 'Reader')}')">🚩 Report</button>` : ''}
               ${canDelete ? `<button type="button" class="btn-icon-quiet btn-delete-comment" style="font-size:0.75rem; color:var(--accent); padding:0.15rem 0.4rem;" onclick="window.readoraApp.deleteComment('${esc(post.id)}', '${esc(c.id)}')">Delete</button>` : ''}
             </div>
           </div>
@@ -1824,6 +1939,12 @@ class ReadoraApp {
           <span>${isBookmarked ? 'Saved' : 'Save'}</span>
           <span class="tabular-nums">(${formatIndianNumber(bookmarksCount)})</span>
         </button>
+        ${(!this.currentUser || this.currentUser.id !== post.author_id) ? `
+          <button type="button" class="btn-report-inline" style="margin-left:auto;"
+                  onclick="window.readoraApp.openReportModal('${esc(post.type === 'image' ? 'image' : 'article')}', '${esc(post.id)}', '${esc(post.title || 'Essay')}')">
+            🚩 Report Content
+          </button>
+        ` : ''}
       </div>
     `;
   }
@@ -1978,7 +2099,7 @@ class ReadoraApp {
         input.value = '';
         this.showToast('Reflection posted.');
       } else {
-        this.showToast(data.message || 'Failed to post reflection.');
+        this.showModerationFeedback(data.message || 'Failed to post reflection.', data.moderation);
       }
     } catch (err) {
       this.showToast('Network error while posting reflection.');
@@ -2213,6 +2334,11 @@ class ReadoraApp {
     const coverImage = document.getElementById('article-cover-input').value.trim();
     const content = document.getElementById('article-body-input').value.trim();
     const publishBtn = document.getElementById('btn-submit-publish');
+    const modBox = document.getElementById('write-moderation-feedback');
+    if (modBox) {
+      modBox.style.display = 'none';
+      modBox.innerHTML = '';
+    }
 
     if (!title || !content) {
       this.showToast('Please provide both an essay title and prose content.');
@@ -2247,7 +2373,7 @@ class ReadoraApp {
         this.showToast('Essay published successfully.');
         this.openFullArticle(data.post.id);
       } else {
-        this.showToast(data.message || 'Could not publish essay.');
+        this.showModerationFeedback(data.message || 'Could not publish essay.', data.moderation, 'write-moderation-feedback');
       }
     } catch (err) {
       this.showToast('Network error while publishing essay.');
@@ -2474,6 +2600,10 @@ class ReadoraApp {
             <button type="button" class="btn-icon-quiet" style="font-size:0.8rem; color:var(--ink-muted); padding:0.4rem 0.6rem;"
                     title="Block this user" onclick="window.readoraApp.blockUserFromProfile('${esc(authorId)}')">
               Block
+            </button>
+            <button type="button" class="btn-report-inline"
+                    title="Report this profile" onclick="window.readoraApp.openReportModal('profile', '${esc(authorId)}', '${esc(name)}')">
+              🚩 Report Profile
             </button>
           </div>
         `;
@@ -2989,6 +3119,7 @@ class ReadoraApp {
             this.showToast('Profile updated.');
           } else {
             showProfileFeedback(data.message || 'Unable to update profile.', true);
+            this.showModerationFeedback(data.message || 'Unable to update profile.', data.moderation);
           }
         } catch (err) {
           showProfileFeedback('Network error while saving profile.', true);
@@ -3049,7 +3180,7 @@ class ReadoraApp {
             this.showToast('Profile photo updated.');
             this.renderSettings();
           } else {
-            alert(data.message || 'Failed to upload avatar.');
+            this.showModerationFeedback(data.message || 'Failed to upload avatar.', data.moderation);
           }
         } catch (err) {
           alert('Upload failed. Please check network connection.');
@@ -3861,9 +3992,16 @@ class ReadoraApp {
           <p style="color:var(--ink-muted); font-size:0.9rem; text-align:center;">${esc(t('loading', 'Loading messages...'))}</p>
         </div>
         <div id="chat-composer-wrap" class="chat-composer-wrap">
+          <div id="chat-attachment-preview" class="chat-attachment-preview" style="display:none;"></div>
           <textarea id="chat-message-input" class="chat-composer-area" maxlength="2000" placeholder="${esc(t('message_placeholder', 'Write a message... (Shift+Enter for newline)'))}"></textarea>
           <div class="chat-composer-footer">
-            <span id="chat-char-counter" class="chat-char-count">2000 ${esc(t('chars_remaining', 'characters remaining'))}</span>
+            <div style="display:flex; align-items:center; gap:0.75rem;">
+              <label class="btn-secondary-quiet" style="cursor:pointer; padding:0.35rem 0.65rem; font-size:0.8rem;" title="Attach moderated image">
+                <span>📎 Image</span>
+                <input type="file" id="chat-attachment-input" accept="image/jpeg,image/png,image/webp,image/gif" style="display:none;">
+              </label>
+              <span id="chat-char-counter" class="chat-char-count">2000 ${esc(t('chars_remaining', 'characters remaining'))}</span>
+            </div>
             <button type="button" id="btn-send-message" class="btn-write-primary" style="padding:0.45rem 1.1rem; font-size:0.85rem;">
               ${esc(t('send_btn', 'Send'))}
             </button>
@@ -3872,6 +4010,7 @@ class ReadoraApp {
       </div>
     `;
 
+    this.pendingChatAttachmentUrl = null;
     // Fetch initial messages and conversation status
     await this.fetchAndRenderMessages(convId, true);
 
@@ -3879,6 +4018,50 @@ class ReadoraApp {
     const textarea = document.getElementById('chat-message-input');
     const sendBtn = document.getElementById('btn-send-message');
     const charCounter = document.getElementById('chat-char-counter');
+    const attachInput = document.getElementById('chat-attachment-input');
+
+    if (attachInput) {
+      attachInput.addEventListener('change', async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const preview = document.getElementById('chat-attachment-preview');
+        if (preview) {
+          preview.style.display = 'flex';
+          preview.innerHTML = `<span style="color:var(--ink-muted);">Scanning &amp; uploading image...</span>`;
+        }
+        const fd = new FormData();
+        fd.append('image', file);
+        try {
+          const upRes = await fetch(`${this.apiBase}/api/upload/image`, {
+            method: 'POST',
+            headers: this.authHeaders(false),
+            credentials: 'include',
+            body: fd
+          });
+          const upData = await upRes.json();
+          if (upRes.ok && upData.success && upData.url) {
+            this.pendingChatAttachmentUrl = upData.url;
+            if (preview) {
+              preview.innerHTML = `
+                <img src="${esc(upData.url)}" alt="Attachment preview">
+                <span style="flex:1;">Image ready to send</span>
+                <button type="button" class="btn-icon-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.clearPendingChatAttachment()">Remove</button>
+              `;
+            }
+          } else {
+            this.pendingChatAttachmentUrl = null;
+            if (preview) preview.style.display = 'none';
+            this.showModerationFeedback(upData.message || 'Image could not be uploaded.', upData.moderation);
+          }
+        } catch (err) {
+          this.pendingChatAttachmentUrl = null;
+          if (preview) preview.style.display = 'none';
+          this.showToast('Network error while uploading image.');
+        } finally {
+          attachInput.value = '';
+        }
+      });
+    }
 
     if (textarea) {
       textarea.addEventListener('input', () => {
@@ -4014,19 +4197,27 @@ class ReadoraApp {
         const rowClass = isSent ? 'sent' : 'received';
         const bubbleClass = m.is_deleted ? 'deleted' : (isSent ? 'sent' : 'received');
         const displayText = m.is_deleted ? esc(t('deleted_message', 'This message was deleted.')) : m.body;
+        const safeAttach = (!m.is_deleted && m.attachment_url && (/^(https?:\/\/|\/uploads\/|data:image\/)/i.test(m.attachment_url)))
+          ? `<img src="${esc(m.attachment_url)}" alt="Shared image" class="chat-attachment-img">`
+          : '';
         const timeIST = formatMessageTimeIST(m.created_at);
         const deleteAction = (isSent && !m.is_deleted)
           ? `<button type="button" class="chat-delete-btn" title="Delete message" onclick="window.readoraApp.deleteMessage('${esc(m.id)}', '${esc(convId)}')">✕ ${esc(t('delete_message_btn', 'Delete'))}</button>`
+          : '';
+        const reportAction = (!isSent && !m.is_deleted)
+          ? `<button type="button" class="btn-report-inline" title="Report message" onclick="window.readoraApp.openReportModal('message', '${esc(m.id)}', 'Direct Message')">🚩 Report</button>`
           : '';
 
         return `
           <div class="chat-message-row ${rowClass}" id="chat-msg-${esc(m.id)}">
             <div class="chat-bubble ${bubbleClass}">
-              ${displayText}
+              <div>${displayText}</div>
+              ${safeAttach}
             </div>
             <div class="chat-meta">
               <span>${esc(timeIST)}</span>
               ${deleteAction}
+              ${reportAction}
             </div>
           </div>
         `;
@@ -4052,13 +4243,23 @@ class ReadoraApp {
     await this.markConversationAsRead(convId);
   }
 
+  clearPendingChatAttachment() {
+    this.pendingChatAttachmentUrl = null;
+    const preview = document.getElementById('chat-attachment-preview');
+    if (preview) {
+      preview.style.display = 'none';
+      preview.innerHTML = '';
+    }
+  }
+
   async sendMessage(convId) {
     const input = document.getElementById('chat-message-input');
     const sendBtn = document.getElementById('btn-send-message');
     if (!input || !sendBtn) return;
 
     const text = input.value.trim();
-    if (!text) return;
+    const attachmentUrl = this.pendingChatAttachmentUrl || '';
+    if (!text && !attachmentUrl) return;
 
     if (text.length > 2000) {
       this.showToast('Message exceeds 2000 characters limit.');
@@ -4073,21 +4274,22 @@ class ReadoraApp {
         method: 'POST',
         headers: this.authHeaders(),
         credentials: 'include',
-        body: JSON.stringify({ body: text })
+        body: JSON.stringify({ body: text, attachmentUrl: attachmentUrl || undefined })
       });
 
       const data = await res.json();
       if (res.status === 429) {
         this.showToast(t('too_many_messages_err', 'Too many messages. Please slow down.'));
-      } else if (res.status === 403) {
-        this.showToast(data.message || t('must_be_friends_err', 'You must be connected to send messages.'));
+      } else if (res.status === 403 || res.status === 422) {
+        this.showModerationFeedback(data.message || t('must_be_friends_err', 'You must be connected to send messages.'), data.moderation);
       } else if (data.success) {
         input.value = '';
+        this.clearPendingChatAttachment();
         const charCounter = document.getElementById('chat-char-counter');
         if (charCounter) charCounter.textContent = `2000 ${t('chars_remaining', 'characters remaining')}`;
         await this.fetchAndRenderMessages(convId, true);
       } else {
-        this.showToast(data.message || 'Failed to send message.');
+        this.showModerationFeedback(data.message || 'Failed to send message.', data.moderation);
       }
     } catch (e) {
       this.showToast('Failed to send message. Please check connection.');
@@ -4151,6 +4353,461 @@ class ReadoraApp {
       }
     } catch (e) {
       this.showToast('Failed to open conversation.');
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // REPORTING, ACCOUNT APPEALS & ADMIN MODERATION DASHBOARD
+  // ------------------------------------------------------------------------
+  openReportModal(targetType, targetId, label = '') {
+    if (!this.currentUser) {
+      this.showToast('Please sign in to report content.');
+      return;
+    }
+    this.activeReportTarget = { targetType, targetId };
+    const modal = document.getElementById('report-modal');
+    const lbl = document.getElementById('report-target-label');
+    const details = document.getElementById('report-details-input');
+    if (lbl) lbl.textContent = `Reporting ${targetType}${label ? `: ${label}` : ''}`;
+    if (details) details.value = '';
+    if (modal) modal.classList.add('active');
+  }
+
+  async submitReport() {
+    if (!this.activeReportTarget) return;
+    const category = document.getElementById('report-category-select')?.value || 'other';
+    const details = document.getElementById('report-details-input')?.value.trim() || '';
+    const btn = document.getElementById('btn-submit-report');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Submitting...';
+    }
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/reports`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({
+          targetType: this.activeReportTarget.targetType,
+          targetId: this.activeReportTarget.targetId,
+          category,
+          details
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        this.showToast(data.message || 'Report submitted privately.');
+        const modal = document.getElementById('report-modal');
+        if (modal) modal.classList.remove('active');
+      } else {
+        this.showToast(data.message || 'Unable to submit report.');
+      }
+    } catch (e) {
+      this.showToast('Network error while submitting report.');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Submit Report';
+      }
+    }
+  }
+
+  async openAppealModal() {
+    if (!this.currentUser) {
+      window.location.href = 'login.html';
+      return;
+    }
+    const modal = document.getElementById('appeal-modal');
+    if (modal) modal.classList.add('active');
+    await this.loadAppealModalData();
+  }
+
+  async loadAppealModalData() {
+    const statusEl = document.getElementById('appeal-modal-status');
+    const histEl = document.getElementById('appeal-modal-history');
+    const form = document.getElementById('submit-appeal-form');
+    if (statusEl) statusEl.textContent = 'Loading account safety details...';
+
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/appeals`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.account) {
+        if (statusEl) statusEl.textContent = data.message || 'Unable to load appeal status.';
+        return;
+      }
+
+      const acc = data.account;
+      const untilTxt = acc.suspended_until ? ` (until ${new Date(acc.suspended_until).toLocaleString()})` : '';
+      if (statusEl) {
+        statusEl.innerHTML = `
+          <div><strong>Account Status:</strong> ${esc(acc.moderation_status)}${esc(untilTxt)} · <strong>Violations:</strong> ${Number(acc.violation_count || 0)}</div>
+          ${acc.suspension_reason ? `<div style="margin-top:0.3rem;"><strong>Reason:</strong> ${esc(acc.suspension_reason)}</div>` : ''}
+        `;
+      }
+
+      const appeals = data.appeals || [];
+      const hasPending = appeals.some(a => a.status === 'pending');
+      if (form) form.style.display = (acc.moderation_status === 'active' || hasPending) ? 'none' : 'flex';
+
+      if (histEl) {
+        histEl.innerHTML = appeals.length > 0
+          ? `<div style="font-size:0.8rem; font-weight:600; margin-bottom:0.4rem;">Previous Appeals</div>` + appeals.map(a => `
+              <div style="border-top:1px solid var(--rule); padding:0.5rem 0; font-size:0.82rem;">
+                <div><strong>${esc(String(a.status).toUpperCase())}</strong> · ${esc(formatIndianDate(a.created_at) || '')}</div>
+                <div style="color:var(--ink-secondary);">${esc(a.reason)}</div>
+                ${a.admin_response ? `<div style="color:var(--accent); margin-top:0.2rem;">Moderator: ${esc(a.admin_response)}</div>` : ''}
+              </div>
+            `).join('')
+          : `<p style="font-size:0.82rem; color:var(--ink-muted);">No appeals submitted yet.</p>`;
+      }
+    } catch (e) {
+      if (statusEl) statusEl.textContent = 'Network error loading appeal status.';
+    }
+  }
+
+  async submitAppeal() {
+    const reasonEl = document.getElementById('appeal-modal-reason');
+    const btn = document.getElementById('btn-submit-appeal');
+    const reason = reasonEl ? reasonEl.value.trim() : '';
+    if (reason.length < 10) {
+      this.showToast('Please enter at least 10 characters explaining your appeal.');
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Submitting...';
+    }
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/appeals`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ reason })
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (reasonEl) reasonEl.value = '';
+        this.showToast(data.message || 'Appeal submitted.');
+        await this.loadAppealModalData();
+      } else {
+        this.showToast(data.message || 'Failed to submit appeal.');
+      }
+    } catch (e) {
+      this.showToast('Network error submitting appeal.');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Submit Appeal';
+      }
+    }
+  }
+
+  async renderModerationView(navCtx = {}) {
+    const view = document.getElementById('moderation-view');
+    if (!view) return;
+
+    if (!this.currentUser || !this.currentUser.is_admin) {
+      view.innerHTML = `
+        <div class="editorial-empty-state" style="padding:3rem 1rem;">
+          <h3 class="empty-state-title">Administrator Access Required</h3>
+          <p class="empty-state-text">Only authorized READORA moderation administrators can access this dashboard.</p>
+          <a href="#/" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Return to Journal →</a>
+        </div>
+      `;
+      this.applyNavigationScroll(navCtx);
+      return;
+    }
+
+    this.activeModTab = this.activeModTab || 'events';
+    view.innerHTML = `<p style="color:var(--ink-muted); padding:2rem 0;">Loading moderation dashboard...</p>`;
+
+    try {
+      const [ovRes, evRes, repRes, appRes, logRes] = await Promise.all([
+        fetch(`${this.apiBase}/api/moderation/admin/overview`, { headers: this.authHeaders(), credentials: 'include', cache: 'no-store' }),
+        fetch(`${this.apiBase}/api/moderation/admin/events?limit=40`, { headers: this.authHeaders(), credentials: 'include', cache: 'no-store' }),
+        fetch(`${this.apiBase}/api/moderation/admin/reports?limit=40`, { headers: this.authHeaders(), credentials: 'include', cache: 'no-store' }),
+        fetch(`${this.apiBase}/api/moderation/admin/appeals?limit=40`, { headers: this.authHeaders(), credentials: 'include', cache: 'no-store' }),
+        fetch(`${this.apiBase}/api/moderation/admin/audit-logs?limit=40`, { headers: this.authHeaders(), credentials: 'include', cache: 'no-store' })
+      ]);
+
+      if (ovRes.status === 403 || ovRes.status === 401) {
+        view.innerHTML = `<div class="editorial-empty-state"><p class="empty-state-text">Authorization denied by backend.</p></div>`;
+        return;
+      }
+
+      const [ov, evData, repData, appData, logData] = await Promise.all([
+        ovRes.json(), evRes.json(), repRes.json(), appRes.json(), logRes.json()
+      ]);
+
+      const stats = (ov && ov.stats) || {};
+      const events = (evData && evData.events) || [];
+      const reports = (repData && repData.reports) || [];
+      const appeals = (appData && appData.appeals) || [];
+      const logs = (logData && logData.logs) || [];
+
+      const tab = this.activeModTab;
+      let tabBody = '';
+
+      if (tab === 'events') {
+        tabBody = events.length === 0
+          ? `<div class="editorial-empty-state"><p class="empty-state-text">No moderation events recorded yet.</p></div>`
+          : events.map(e => `
+            <div class="moderation-card">
+              <div style="display:flex; justify-content:space-between; gap:0.75rem; flex-wrap:wrap; align-items:center;">
+                <div>
+                  <span class="moderation-badge sev-${esc(e.severity)}">${esc(e.severity)} · ${esc(e.category)}</span>
+                  <strong style="margin-left:0.5rem;">${esc(e.user_name)}</strong>
+                  <span style="color:var(--ink-muted); font-size:0.84rem;">${esc(e.user_handle)} (${esc(e.user_moderation_status)} · ${Number(e.violation_count || 0)} violations)</span>
+                </div>
+                <span style="font-size:0.78rem; color:var(--ink-muted);">${esc(formatIndianDate(e.created_at) || e.created_at)}</span>
+              </div>
+              <div style="font-size:0.8rem; color:var(--ink-muted); margin-top:0.35rem;">
+                Type: ${esc(e.content_type)} · Score: ${Number(e.severity_score || 0).toFixed(2)} · Status: <strong>${esc(e.status)}</strong> · Provider: ${esc(e.ai_provider || 'rule')}
+              </div>
+              ${e.content_excerpt ? `<div class="moderation-excerpt">${esc(e.content_excerpt)}</div>` : ''}
+              ${e.reason ? `<div style="font-size:0.83rem; color:var(--ink-secondary); margin-top:0.25rem;">Reason: ${esc(e.reason)}</div>` : ''}
+              <div class="moderation-actions-row">
+                ${e.has_quarantined_image ? `<button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.viewQuarantinedImage('${esc(e.id)}')">Preview Quarantined Media</button>` : ''}
+                ${e.user_id ? `<button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.inspectUserModerationHistory('${esc(e.user_id)}')">User History</button>` : ''}
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.decideModerationEvent('${esc(e.id)}', 'approve')">Approve Content</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.decideModerationEvent('${esc(e.id)}', 'reject')">Reject Content</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.decideModerationEvent('${esc(e.id)}', 'warn')">Warn User</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem; color:#b45309;" onclick="window.readoraApp.decideModerationEvent('${esc(e.id)}', 'suspend')">Suspend</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem; color:var(--accent);" onclick="window.readoraApp.decideModerationEvent('${esc(e.id)}', 'ban')">Permanent Ban</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.decideModerationEvent('${esc(e.id)}', 'restore')">Restore Account</button>
+              </div>
+            </div>
+          `).join('');
+      } else if (tab === 'reports') {
+        tabBody = reports.length === 0
+          ? `<div class="editorial-empty-state"><p class="empty-state-text">No user safety reports found.</p></div>`
+          : reports.map(r => `
+            <div class="moderation-card">
+              <div style="display:flex; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                <div>
+                  <span class="moderation-badge sev-medium">${esc(r.category)}</span>
+                  <strong style="margin-left:0.5rem;">${esc(r.target_type)} (${esc(r.target_id)})</strong>
+                </div>
+                <span style="font-size:0.78rem; color:var(--ink-muted);">Status: <strong>${esc(r.status)}</strong> · ${esc(formatIndianDate(r.created_at) || '')}</span>
+              </div>
+              <div style="font-size:0.82rem; color:var(--ink-secondary); margin-top:0.35rem;">
+                Reported User: ${esc(r.target_user_name || 'N/A')} ${esc(r.target_user_handle || '')} (${esc(r.target_user_status || 'active')}) · Reporter: ${esc(r.reporter_name || 'Member')}
+              </div>
+              ${r.details ? `<div class="moderation-excerpt">${esc(r.details)}</div>` : ''}
+              <div class="moderation-actions-row">
+                ${r.target_user_id ? `<button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.inspectUserModerationHistory('${esc(r.target_user_id)}')">User History</button>` : ''}
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.resolveModerationReport('${esc(r.id)}', 'upheld', 'warn')">Uphold &amp; Warn</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem; color:#b45309;" onclick="window.readoraApp.resolveModerationReport('${esc(r.id)}', 'upheld', 'suspend')">Uphold &amp; Suspend</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.resolveModerationReport('${esc(r.id)}', 'dismissed', '')">Dismiss Report</button>
+              </div>
+            </div>
+          `).join('');
+      } else if (tab === 'appeals') {
+        tabBody = appeals.length === 0
+          ? `<div class="editorial-empty-state"><p class="empty-state-text">No moderation appeals submitted.</p></div>`
+          : appeals.map(a => `
+            <div class="moderation-card">
+              <div style="display:flex; justify-content:space-between; gap:0.75rem; flex-wrap:wrap;">
+                <div>
+                  <strong>${esc(a.user_name || 'User')}</strong> <span style="color:var(--ink-muted);">${esc(a.user_handle || '')}</span>
+                  <span class="moderation-badge sev-medium" style="margin-left:0.4rem;">${esc(a.user_moderation_status || '')}</span>
+                </div>
+                <span style="font-size:0.78rem; color:var(--ink-muted);">Appeal: <strong>${esc(a.status)}</strong></span>
+              </div>
+              <div class="moderation-excerpt">${esc(a.reason)}</div>
+              ${a.admin_response ? `<div style="font-size:0.82rem; color:var(--ink-muted);">Response: ${esc(a.admin_response)}</div>` : ''}
+              <div class="moderation-actions-row">
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.inspectUserModerationHistory('${esc(a.user_id)}')">User History</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.reviewModerationAppeal('${esc(a.id)}', 'approved')">Approve &amp; Restore Account</button>
+                <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem; color:var(--accent);" onclick="window.readoraApp.reviewModerationAppeal('${esc(a.id)}', 'rejected')">Reject Appeal</button>
+              </div>
+            </div>
+          `).join('');
+      } else {
+        tabBody = logs.length === 0
+          ? `<div class="editorial-empty-state"><p class="empty-state-text">No audit logs recorded yet.</p></div>`
+          : logs.map(l => `
+            <div class="moderation-card">
+              <div style="display:flex; justify-content:space-between; gap:0.5rem; flex-wrap:wrap; font-size:0.84rem;">
+                <strong>${esc(l.action)}</strong>
+                <span style="color:var(--ink-muted);">${esc(l.actor_role || 'system')} (${esc(l.actor_id || '')}) · ${esc(formatIndianDate(l.created_at) || l.created_at)}</span>
+              </div>
+              <div style="font-size:0.8rem; color:var(--ink-secondary); margin-top:0.25rem;">
+                Target: ${esc(l.target_type || '')} ${esc(l.target_id || '')} · User: ${esc(l.target_user_id || 'N/A')}
+              </div>
+            </div>
+          `).join('');
+      }
+
+      view.innerHTML = `
+        <div style="padding-bottom:1.25rem; margin-bottom:1.5rem; border-bottom:1px solid var(--rule);">
+          <h2 style="font-family:var(--font-serif); font-size:2rem; font-weight:500; margin-bottom:0.35rem;">Moderation &amp; Safety Console</h2>
+          <p style="color:var(--ink-muted); font-size:0.92rem;">Review AI-flagged content, user reports, suspensions, and appeals.</p>
+        </div>
+        <div class="moderation-kpi-grid">
+          <div class="moderation-kpi-card"><div class="moderation-kpi-value tabular-nums">${Number(stats.pendingEvents || 0)}</div><div class="moderation-kpi-label">Pending Review</div></div>
+          <div class="moderation-kpi-card"><div class="moderation-kpi-value tabular-nums">${Number(stats.escalatedEvents || 0)}</div><div class="moderation-kpi-label">Escalated</div></div>
+          <div class="moderation-kpi-card"><div class="moderation-kpi-value tabular-nums">${Number(stats.openReports || 0)}</div><div class="moderation-kpi-label">Open Reports</div></div>
+          <div class="moderation-kpi-card"><div class="moderation-kpi-value tabular-nums">${Number(stats.pendingAppeals || 0)}</div><div class="moderation-kpi-label">Pending Appeals</div></div>
+          <div class="moderation-kpi-card"><div class="moderation-kpi-value tabular-nums">${Number(stats.suspendedUsers || 0)}</div><div class="moderation-kpi-label">Suspended</div></div>
+          <div class="moderation-kpi-card"><div class="moderation-kpi-value tabular-nums">${Number(stats.bannedUsers || 0)}</div><div class="moderation-kpi-label">Banned</div></div>
+        </div>
+        <div class="moderation-tabs">
+          <button type="button" class="filter-text-btn ${tab === 'events' ? 'active' : ''}" onclick="window.readoraApp.switchModerationTab('events')">Flagged Content (${events.length})</button>
+          <button type="button" class="filter-text-btn ${tab === 'reports' ? 'active' : ''}" onclick="window.readoraApp.switchModerationTab('reports')">User Reports (${reports.length})</button>
+          <button type="button" class="filter-text-btn ${tab === 'appeals' ? 'active' : ''}" onclick="window.readoraApp.switchModerationTab('appeals')">Appeals (${appeals.length})</button>
+          <button type="button" class="filter-text-btn ${tab === 'audit' ? 'active' : ''}" onclick="window.readoraApp.switchModerationTab('audit')">Audit Log (${logs.length})</button>
+        </div>
+        <div id="moderation-user-history-drawer"></div>
+        <div>${tabBody}</div>
+      `;
+    } catch (e) {
+      view.innerHTML = `<p style="color:var(--accent); padding:1.5rem 0;">Failed to load moderation dashboard.</p>`;
+    }
+    this.applyNavigationScroll(navCtx);
+  }
+
+  switchModerationTab(tab) {
+    this.activeModTab = tab;
+    this.renderModerationView({ skipScroll: true });
+  }
+
+  async decideModerationEvent(eventId, action) {
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/admin/events/${encodeURIComponent(eventId)}/decision`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ action })
+      });
+      const data = await res.json();
+      this.showToast(data.message || `Action ${action} applied.`);
+      if (res.ok) this.renderModerationView({ skipScroll: true });
+    } catch (e) {
+      this.showToast('Failed to apply moderation decision.');
+    }
+  }
+
+  async resolveModerationReport(reportId, decision, actionOnUser) {
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/admin/reports/${encodeURIComponent(reportId)}/resolve`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ decision, actionOnUser })
+      });
+      const data = await res.json();
+      this.showToast(data.message || 'Report updated.');
+      if (res.ok) this.renderModerationView({ skipScroll: true });
+    } catch (e) {
+      this.showToast('Failed to resolve report.');
+    }
+  }
+
+  async reviewModerationAppeal(appealId, decision) {
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/admin/appeals/${encodeURIComponent(appealId)}/review`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ decision })
+      });
+      const data = await res.json();
+      this.showToast(data.message || 'Appeal reviewed.');
+      if (res.ok) this.renderModerationView({ skipScroll: true });
+    } catch (e) {
+      this.showToast('Failed to review appeal.');
+    }
+  }
+
+  async inspectUserModerationHistory(userId) {
+    const drawer = document.getElementById('moderation-user-history-drawer');
+    if (!drawer) return;
+    drawer.innerHTML = `<div class="moderation-card">Loading user history...</div>`;
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/admin/users/${encodeURIComponent(userId)}/history`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        drawer.innerHTML = `<div class="moderation-card">Unable to load user history.</div>`;
+        return;
+      }
+      const u = data.user;
+      drawer.innerHTML = `
+        <div class="moderation-card" style="border-color:var(--accent);">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.5rem;">
+            <strong>User History: ${esc(u.name)} (${esc(u.handle)})</strong>
+            <button type="button" class="btn-icon-quiet" onclick="document.getElementById('moderation-user-history-drawer').innerHTML=''">✕ Close</button>
+          </div>
+          <div style="font-size:0.83rem; margin-top:0.35rem;">
+            Status: <strong>${esc(u.moderation_status || 'active')}</strong> · Total Violations: ${Number(u.violation_count || 0)} · Serious Violations: ${Number(u.serious_violation_count || 0)}
+          </div>
+          <div style="font-size:0.8rem; color:var(--ink-muted); margin-top:0.4rem;">
+            Events: ${(data.events || []).length} · Suspensions: ${(data.suspensions || []).length} · Reports Against User: ${(data.reports || []).length}
+          </div>
+          <div class="moderation-actions-row">
+            <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem;" onclick="window.readoraApp.adminUserAccountAction('${esc(u.id)}', 'restore')">Restore Account</button>
+            <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem; color:#b45309;" onclick="window.readoraApp.adminUserAccountAction('${esc(u.id)}', 'suspend')">Suspend (72h)</button>
+            <button type="button" class="btn-secondary-quiet" style="font-size:0.78rem; color:var(--accent);" onclick="window.readoraApp.adminUserAccountAction('${esc(u.id)}', 'ban')">Permanent Ban</button>
+          </div>
+        </div>
+      `;
+    } catch (e) {
+      drawer.innerHTML = `<div class="moderation-card">Failed to load user history.</div>`;
+    }
+  }
+
+  async adminUserAccountAction(userId, action) {
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/admin/users/${encodeURIComponent(userId)}/action`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ action })
+      });
+      const data = await res.json();
+      this.showToast(data.message || `User ${action} applied.`);
+      if (res.ok) this.renderModerationView({ skipScroll: true });
+    } catch (e) {
+      this.showToast('Failed to update account status.');
+    }
+  }
+
+  async viewQuarantinedImage(eventId) {
+    try {
+      const res = await fetch(`${this.apiBase}/api/moderation/admin/quarantine/${encodeURIComponent(eventId)}`, {
+        headers: this.authHeaders(false),
+        credentials: 'include'
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        this.showToast(errData.message || 'Quarantined image unavailable.');
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const drawer = document.getElementById('moderation-user-history-drawer');
+      if (drawer) {
+        drawer.innerHTML = `
+          <div class="moderation-card" style="border-color:var(--accent);">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>Quarantined Media Preview (Sanitized Admin View)</strong>
+              <button type="button" class="btn-icon-quiet" onclick="document.getElementById('moderation-user-history-drawer').innerHTML=''">✕ Close</button>
+            </div>
+            <img src="${url}" alt="Quarantined media" style="max-width:320px; max-height:260px; margin-top:0.75rem; border-radius:6px; filter:blur(8px);" onclick="this.style.filter = this.style.filter ? '' : 'blur(8px)'" title="Click to toggle blur">
+            <div style="font-size:0.75rem; color:var(--ink-muted); margin-top:0.35rem;">Blurred by default. Click image to toggle unblur.</div>
+          </div>
+        `;
+      }
+    } catch (e) {
+      this.showToast('Failed to load quarantined image.');
     }
   }
 }

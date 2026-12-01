@@ -31,6 +31,17 @@
         <span id="auth-alert-text"></span>
       </div>
 
+      <div id="appeal-panel" class="appeal-panel" style="display:none;">
+        <div id="appeal-status-summary" class="appeal-status-summary"></div>
+        <div id="appeal-existing-list" class="appeal-existing-list"></div>
+        <form id="appeal-login-form" class="appeal-login-form">
+          <label for="appeal-reason-input" class="appeal-label">Submit Moderation Appeal</label>
+          <textarea id="appeal-reason-input" class="appeal-textarea" rows="3" maxlength="2000"
+            placeholder="Explain why you believe this moderation decision should be reviewed..." required></textarea>
+          <button type="submit" id="btn-submit-login-appeal" class="btn-appeal-submit">Submit Appeal</button>
+        </form>
+      </div>
+
       <button type="button" id="btn-google-continue" class="btn-google-auth">
         <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
           <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>

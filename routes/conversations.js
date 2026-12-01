@@ -1,7 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('../db/database');
-const { authMiddleware } = require('../middleware/authMiddleware');
+const { authMiddleware, requirePostingAllowed } = require('../middleware/authMiddleware');
+const { moderateText, moderateEmbeddedMedia, enforceModerationOutcome } = require('../utils/moderation');
 
 // Sliding window rate limiter: max 60 messages per user per minute
 const messageRateLimits = new Map();
@@ -268,6 +269,7 @@ router.get('/:id/messages', authMiddleware, async (req, res) => {
         sender_avatar: m.sender_avatar || 'DU',
         sender_avatar_url: m.sender_avatar_url || null,
         body: isDeleted ? 'This message was deleted.' : escapeHtml(m.body),
+        attachment_url: isDeleted ? null : (m.attachment_url || null),
         created_at: m.created_at,
         read_at: m.read_at,
         is_deleted: isDeleted,
@@ -307,7 +309,7 @@ router.get('/:id/messages', authMiddleware, async (req, res) => {
 // 4. POST /api/conversations/:id/messages
 // Sends a new direct message
 // --------------------------------------------------------------------------
-router.post('/:id/messages', authMiddleware, async (req, res) => {
+router.post('/:id/messages', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const convId = req.params.id;
     const currentUserId = req.user.id;
@@ -338,22 +340,72 @@ router.post('/:id/messages', authMiddleware, async (req, res) => {
       });
     }
 
-    // Message validation: Plain text only, strip HTML, trim, max 2000 chars
+    // Message validation: Plain text + optional moderated image attachment
     let rawBody = String(req.body.body || '').replace(/<[^>]*>/g, '').trim();
-    if (!rawBody) {
-      return res.status(400).json({ success: false, message: 'Message cannot be empty.' });
+    const cleanAttachmentUrl = req.body.attachmentUrl ? String(req.body.attachmentUrl).trim() : (req.body.imageUrl ? String(req.body.imageUrl).trim() : '');
+    if (!rawBody && !cleanAttachmentUrl) {
+      return res.status(400).json({ success: false, message: 'Message text or attachment cannot be empty.' });
     }
     if (rawBody.length > 2000) {
       return res.status(400).json({ success: false, message: 'Message exceeds 2000 characters limit.' });
+    }
+
+    if (cleanAttachmentUrl) {
+      const mediaVerdict = await moderateEmbeddedMedia({
+        coverImage: cleanAttachmentUrl,
+        userId: currentUserId
+      });
+      if (mediaVerdict.invalidFormat) {
+        return res.status(400).json({ success: false, message: mediaVerdict.reason || 'Invalid or unsupported chat attachment.' });
+      }
+      if (mediaVerdict.unavailable) {
+        return res.status(503).json({ success: false, message: mediaVerdict.reason || 'Media safety moderation is temporarily unavailable.' });
+      }
+      if (!mediaVerdict.allowed) {
+        const outcome = await enforceModerationOutcome({
+          userId: currentUserId,
+          contentType: 'chat_media',
+          contentId: convId,
+          rawExcerpt: '[PRIVATE MESSAGE MEDIA REDACTED]',
+          verdict: mediaVerdict
+        });
+        return res.status(outcome.httpStatus).json({
+          success: false,
+          message: mediaVerdict.reason || 'Chat attachment violates READORA safety rules.',
+          moderation: outcome
+        });
+      }
+    }
+
+    if (rawBody) {
+      const textVerdict = await moderateText({
+        text: rawBody,
+        contentType: 'chat_message',
+        userId: currentUserId
+      });
+      if (!textVerdict.allowed) {
+        const outcome = await enforceModerationOutcome({
+          userId: currentUserId,
+          contentType: 'chat_message',
+          contentId: convId,
+          rawExcerpt: '[PRIVATE MESSAGE REDACTED]',
+          verdict: textVerdict
+        });
+        return res.status(outcome.httpStatus).json({
+          success: false,
+          message: textVerdict.reason || 'Message violates READORA safety guidelines.',
+          moderation: outcome
+        });
+      }
     }
 
     const msgId = `msg_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
     const nowIso = new Date().toISOString();
 
     await db.runAsync(`
-      INSERT INTO messages (id, conversation_id, sender_id, body, created_at)
-      VALUES (?, ?, ?, ?, ?)
-    `, [msgId, convId, currentUserId, rawBody, nowIso]);
+      INSERT INTO messages (id, conversation_id, sender_id, body, attachment_url, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `, [msgId, convId, currentUserId, rawBody || (cleanAttachmentUrl ? '[Image]' : ''), cleanAttachmentUrl || null, nowIso]);
 
     // Update conversation last_message_at
     await db.runAsync(`
@@ -397,7 +449,8 @@ router.post('/:id/messages', authMiddleware, async (req, res) => {
         sender_name: req.user.name,
         sender_avatar: req.user.avatar || 'CR',
         sender_avatar_url: req.user.avatar_url || null,
-        body: escapeHtml(rawBody),
+        body: escapeHtml(rawBody || (cleanAttachmentUrl ? '[Image]' : '')),
+        attachment_url: cleanAttachmentUrl || null,
         created_at: nowIso,
         read_at: null,
         is_deleted: false,

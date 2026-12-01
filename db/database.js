@@ -344,6 +344,110 @@ async function initPostgres() {
     )
   `);
   await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_messages_conv_created ON messages(conversation_id, created_at)`);
+
+  // Content Moderation & Safety Migrations (PostgreSQL - non-destructive)
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN IF NOT EXISTS moderation_status VARCHAR(32) DEFAULT 'active'`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN IF NOT EXISTS suspension_reason TEXT`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_until TIMESTAMP WITH TIME ZONE`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN IF NOT EXISTS restricted_until TIMESTAMP WITH TIME ZONE`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN IF NOT EXISTS violation_count INTEGER DEFAULT 0`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN IF NOT EXISTS serious_violation_count INTEGER DEFAULT 0`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER DEFAULT 1`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin INTEGER DEFAULT 0`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE posts ADD COLUMN IF NOT EXISTS moderation_status VARCHAR(32) DEFAULT 'approved'`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_url TEXT`); } catch(e) {}
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS moderation_events (
+      id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(64),
+      content_type VARCHAR(48) NOT NULL,
+      content_id VARCHAR(64),
+      content_excerpt TEXT,
+      evidence_hash VARCHAR(128),
+      quarantine_path TEXT,
+      ai_provider VARCHAR(48),
+      ai_model VARCHAR(64),
+      category VARCHAR(64) NOT NULL,
+      severity VARCHAR(24) NOT NULL,
+      severity_score REAL DEFAULT 0,
+      confidence REAL DEFAULT 0,
+      action_taken VARCHAR(48) NOT NULL,
+      status VARCHAR(32) DEFAULT 'resolved',
+      reason TEXT,
+      is_csam_suspected INTEGER DEFAULT 0,
+      reviewed_by VARCHAR(64),
+      reviewed_at TIMESTAMP WITH TIME ZONE,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_mod_events_user ON moderation_events(user_id, created_at DESC)`);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_mod_events_status ON moderation_events(status, severity, created_at DESC)`);
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS content_reports (
+      id VARCHAR(64) PRIMARY KEY,
+      reporter_id VARCHAR(64) NOT NULL,
+      target_type VARCHAR(32) NOT NULL,
+      target_id VARCHAR(64) NOT NULL,
+      target_user_id VARCHAR(64),
+      category VARCHAR(48) NOT NULL,
+      details TEXT,
+      status VARCHAR(32) DEFAULT 'open',
+      reviewed_by VARCHAR(64),
+      resolution_note TEXT,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      reviewed_at TIMESTAMP WITH TIME ZONE
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_reports_status ON content_reports(status, created_at DESC)`);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_reports_reporter_target ON content_reports(reporter_id, target_type, target_id)`);
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS suspension_history (
+      id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(64) NOT NULL,
+      previous_status VARCHAR(32),
+      new_status VARCHAR(32) NOT NULL,
+      severity VARCHAR(24),
+      reason TEXT,
+      duration_minutes INTEGER,
+      suspended_until TIMESTAMP WITH TIME ZONE,
+      acted_by VARCHAR(64),
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_suspension_user ON suspension_history(user_id, created_at DESC)`);
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS moderation_appeals (
+      id VARCHAR(64) PRIMARY KEY,
+      user_id VARCHAR(64) NOT NULL,
+      event_id VARCHAR(64),
+      reason TEXT NOT NULL,
+      status VARCHAR(32) DEFAULT 'pending',
+      admin_response TEXT,
+      reviewed_by VARCHAR(64),
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+      reviewed_at TIMESTAMP WITH TIME ZONE
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_appeals_status ON moderation_appeals(status, created_at DESC)`);
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS moderation_audit_logs (
+      id VARCHAR(64) PRIMARY KEY,
+      actor_id VARCHAR(64),
+      actor_role VARCHAR(32) DEFAULT 'system',
+      action VARCHAR(64) NOT NULL,
+      target_user_id VARCHAR(64),
+      target_type VARCHAR(32),
+      target_id VARCHAR(64),
+      details_json TEXT,
+      created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_mod_audit_created ON moderation_audit_logs(created_at DESC)`);
 }
 
 // SQLite Table Initialization
@@ -571,6 +675,110 @@ async function initSqlite() {
       )
     `);
   } catch(e) {}
+
+  // Content Moderation & Safety Migrations (SQLite - non-destructive)
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN moderation_status TEXT DEFAULT 'active'`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN suspension_reason TEXT`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN suspended_until DATETIME`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN restricted_until DATETIME`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN violation_count INTEGER DEFAULT 0`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN serious_violation_count INTEGER DEFAULT 0`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN token_version INTEGER DEFAULT 1`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE users ADD COLUMN is_admin INTEGER DEFAULT 0`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE posts ADD COLUMN moderation_status TEXT DEFAULT 'approved'`); } catch(e) {}
+  try { await db.runAsync(`ALTER TABLE messages ADD COLUMN attachment_url TEXT`); } catch(e) {}
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS moderation_events (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      content_type TEXT NOT NULL,
+      content_id TEXT,
+      content_excerpt TEXT,
+      evidence_hash TEXT,
+      quarantine_path TEXT,
+      ai_provider TEXT,
+      ai_model TEXT,
+      category TEXT NOT NULL,
+      severity TEXT NOT NULL,
+      severity_score REAL DEFAULT 0,
+      confidence REAL DEFAULT 0,
+      action_taken TEXT NOT NULL,
+      status TEXT DEFAULT 'resolved',
+      reason TEXT,
+      is_csam_suspected INTEGER DEFAULT 0,
+      reviewed_by TEXT,
+      reviewed_at DATETIME,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_mod_events_user ON moderation_events(user_id, created_at DESC)`);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_mod_events_status ON moderation_events(status, severity, created_at DESC)`);
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS content_reports (
+      id TEXT PRIMARY KEY,
+      reporter_id TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      target_user_id TEXT,
+      category TEXT NOT NULL,
+      details TEXT,
+      status TEXT DEFAULT 'open',
+      reviewed_by TEXT,
+      resolution_note TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      reviewed_at DATETIME
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_reports_status ON content_reports(status, created_at DESC)`);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_reports_reporter_target ON content_reports(reporter_id, target_type, target_id)`);
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS suspension_history (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      previous_status TEXT,
+      new_status TEXT NOT NULL,
+      severity TEXT,
+      reason TEXT,
+      duration_minutes INTEGER,
+      suspended_until DATETIME,
+      acted_by TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_suspension_user ON suspension_history(user_id, created_at DESC)`);
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS moderation_appeals (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      event_id TEXT,
+      reason TEXT NOT NULL,
+      status TEXT DEFAULT 'pending',
+      admin_response TEXT,
+      reviewed_by TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      reviewed_at DATETIME
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_appeals_status ON moderation_appeals(status, created_at DESC)`);
+
+  await db.runAsync(`
+    CREATE TABLE IF NOT EXISTS moderation_audit_logs (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT,
+      actor_role TEXT DEFAULT 'system',
+      action TEXT NOT NULL,
+      target_user_id TEXT,
+      target_type TEXT,
+      target_id TEXT,
+      details_json TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_mod_audit_created ON moderation_audit_logs(created_at DESC)`);
 }
 
 async function seedInitialData() {

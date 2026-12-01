@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { AccessToken } = require('livekit-server-sdk');
 const { db } = require('../db/database');
-const { authMiddleware } = require('../middleware/authMiddleware');
+const { authMiddleware, requirePostingAllowed } = require('../middleware/authMiddleware');
 
 const isProd = process.env.NODE_ENV === 'production';
 const DEV_FALLBACK_KEY = 'readora_livekit_key';
@@ -44,7 +44,7 @@ function checkCallLimit(userId) {
 }
 
 // POST /api/calls/token - Generate LiveKit token (strictly mutual friends only, 10 min TTL)
-router.post('/token', authMiddleware, async (req, res) => {
+router.post('/token', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const callerId = req.user.id;
     const { targetUserId, roomName } = req.body;
@@ -86,9 +86,12 @@ router.post('/token', authMiddleware, async (req, res) => {
     }
 
     // Check target user
-    const targetUser = await db.getAsync(`SELECT id, name, handle FROM users WHERE id = ?`, [targetUserId]);
+    const targetUser = await db.getAsync(`SELECT id, name, handle, moderation_status FROM users WHERE id = ?`, [targetUserId]);
     if (!targetUser) {
       return res.status(404).json({ success: false, message: 'Target user not found.' });
+    }
+    if (targetUser.moderation_status === 'temporarily_suspended' || targetUser.moderation_status === 'permanently_banned') {
+      return res.status(403).json({ success: false, message: 'Recipient account is currently unavailable for calls.' });
     }
 
     // 3. Verify LiveKit configuration
@@ -153,7 +156,7 @@ router.post('/token', authMiddleware, async (req, res) => {
 });
 
 // POST /api/calls/missed - Record a missed call notification (connections only)
-router.post('/missed', authMiddleware, async (req, res) => {
+router.post('/missed', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const callerId = req.user.id;
     const { targetUserId, room } = req.body;

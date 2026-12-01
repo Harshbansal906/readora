@@ -389,3 +389,60 @@ body {
     padding: 12px 14px;
   }
 }
+
+.appeal-panel {
+  margin: 1rem 0 1.25rem;
+  padding: 1rem;
+  border: 1px solid rgba(139, 30, 47, 0.28);
+  border-radius: 10px;
+  background: rgba(139, 30, 47, 0.04);
+  text-align: left;
+}
+
+.appeal-status-summary {
+  font-size: 0.85rem;
+  line-height: 1.5;
+  margin-bottom: 0.75rem;
+  color: inherit;
+}
+
+.appeal-existing-list {
+  font-size: 0.8rem;
+  margin-bottom: 0.75rem;
+}
+
+.appeal-label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 600;
+  margin-bottom: 0.35rem;
+}
+
+.appeal-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  border-radius: 8px;
+  font-family: inherit;
+  font-size: 0.86rem;
+  margin-bottom: 0.6rem;
+  resize: vertical;
+}
+
+.btn-appeal-submit {
+  width: 100%;
+  padding: 0.65rem 1rem;
+  border: none;
+  border-radius: 8px;
+  background: #7c2430;
+  color: #fff;
+  font-weight: 600;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+
+.btn-appeal-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}

@@ -33,6 +33,7 @@ const callsRoutes = require('./routes/calls');
 const searchRoutes = require('./routes/search');
 const conversationsRoutes = require('./routes/conversations');
 const messagesRoutes = require('./routes/messages');
+const moderationRoutes = require('./routes/moderation');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -101,7 +102,7 @@ app.use((req, res, next) => {
     return next();
   }
   const blockedExt = /\.(db|sqlite|sqlite3|env|json|md|yaml|yml|log|lock)$/;
-  const blockedPath = /^\/(server\.js|procfile|license|\.git|node_modules|db|routes|middleware|utils|scripts)(\/|$|\.)/;
+  const blockedPath = /^\/(server\.js|procfile|license|\.git|node_modules|db|routes|middleware|utils|scripts|private_quarantine)(\/|$|\.)/;
   if (blockedExt.test(p) || blockedPath.test(p)) {
     return res.status(404).send('Not found');
   }
@@ -133,6 +134,7 @@ app.use('/api/ai', aiRoutes);
 app.use('/api/upload', uploadRoutes);
 app.use('/api/conversations', conversationsRoutes);
 app.use('/api/messages', messagesRoutes);
+app.use('/api/moderation', moderationRoutes);
 
 // CopilotKit AG-UI Antigravity Proxy Endpoint
 app.use(['/copilotkit', '/api/copilotkit'], async (req, res) => {

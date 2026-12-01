@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('../db/database');
-const { authMiddleware } = require('../middleware/authMiddleware');
+const { authMiddleware, requirePostingAllowed } = require('../middleware/authMiddleware');
 
 // In-memory rate limiter: max 20 friend requests per 24 hours
 const friendRequestTimestamps = new Map();
@@ -82,7 +82,7 @@ router.get('/status/:userId', authMiddleware, async (req, res) => {
 });
 
 // POST /api/friends/request - Send a connection/follow request
-router.post('/request', authMiddleware, async (req, res) => {
+router.post('/request', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const requesterId = req.user.id;
     const targetUserId = req.body.targetUserId || req.body.userId;
@@ -164,7 +164,7 @@ router.post('/request', authMiddleware, async (req, res) => {
 });
 
 // POST /api/friends/accept - Accept incoming connection request
-router.post('/accept', authMiddleware, async (req, res) => {
+router.post('/accept', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const addresseeId = req.user.id;
     const requesterId = req.body.requesterId || req.body.userId;

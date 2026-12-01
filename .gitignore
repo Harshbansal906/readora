@@ -34,3 +34,6 @@ __pycache__/
 # Uploaded media assets
 uploads/*
 !uploads/.gitkeep
+
+# Private quarantined uploads
+private_quarantine/

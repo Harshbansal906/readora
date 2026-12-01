@@ -2,7 +2,8 @@ const express = require('express');
 const router = express.Router();
 const sanitizeHtml = require('sanitize-html');
 const { db } = require('../db/database');
-const { optionalAuthMiddleware, authMiddleware } = require('../middleware/authMiddleware');
+const { optionalAuthMiddleware, authMiddleware, requirePostingAllowed } = require('../middleware/authMiddleware');
+const { moderateText, moderateEmbeddedMedia, enforceModerationOutcome } = require('../utils/moderation');
 
 const DEFAULT_COVER = 'https://images.unsplash.com/photo-1499750310107-5fef28a66643?q=80&w=800&auto=format&fit=crop';
 
@@ -152,7 +153,7 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
     const { type, category, search, savedOnly, feed } = req.query;
     const currentUserId = req.user ? req.user.id : null;
 
-    let query = `SELECT * FROM posts WHERE 1=1`;
+    let query = `SELECT * FROM posts WHERE (moderation_status = 'approved' OR moderation_status IS NULL)`;
     const params = [];
 
     if (feed === 'following') {
@@ -205,7 +206,8 @@ router.get('/following', authMiddleware, async (req, res) => {
 
     let query = `
       SELECT * FROM posts 
-      WHERE author_id IN (SELECT following_id FROM follows WHERE follower_id = ?)
+      WHERE (moderation_status = 'approved' OR moderation_status IS NULL)
+        AND author_id IN (SELECT following_id FROM follows WHERE follower_id = ?)
     `;
     const params = [currentUserId];
 
@@ -265,8 +267,8 @@ router.get(['/user/:handle', '/profile/:handle'], optionalAuthMiddleware, async 
       return res.status(404).json({ success: false, message: 'Creator not found.' });
     }
 
-    const thoughts = await db.getAsync(`SELECT COUNT(*) as count FROM posts WHERE author_id = ? AND type = 'thought'`, [user.id]);
-    const articles = await db.getAsync(`SELECT COUNT(*) as count FROM posts WHERE author_id = ? AND type = 'article'`, [user.id]);
+    const thoughts = await db.getAsync(`SELECT COUNT(*) as count FROM posts WHERE author_id = ? AND type = 'thought' AND (moderation_status = 'approved' OR moderation_status IS NULL)`, [user.id]);
+    const articles = await db.getAsync(`SELECT COUNT(*) as count FROM posts WHERE author_id = ? AND type = 'article' AND (moderation_status = 'approved' OR moderation_status IS NULL)`, [user.id]);
     const followers = await db.getAsync(`SELECT COUNT(*) as count FROM follows WHERE following_id = ?`, [user.id]);
     const following = await db.getAsync(`SELECT COUNT(*) as count FROM follows WHERE follower_id = ?`, [user.id]);
     const connectionsRow = await db.getAsync(
@@ -302,7 +304,7 @@ router.get(['/user/:handle', '/profile/:handle'], optionalAuthMiddleware, async 
     }
 
     const userRawPosts = await db.allAsync(
-      `SELECT * FROM posts WHERE author_id = ? ORDER BY created_at DESC`,
+      `SELECT * FROM posts WHERE author_id = ? AND (moderation_status = 'approved' OR moderation_status IS NULL) ORDER BY created_at DESC`,
       [user.id]
     );
     const userPosts = await formatPosts(userRawPosts, currentUserId);
@@ -338,8 +340,75 @@ router.get(['/user/:handle', '/profile/:handle'], optionalAuthMiddleware, async 
   }
 });
 
+async function enforceContentSafety(res, { userId, contentType, contentId, title, text, rawContent, coverImage }) {
+  if (rawContent !== undefined || coverImage !== undefined) {
+    const mediaVerdict = await moderateEmbeddedMedia({
+      content: rawContent || '',
+      coverImage: coverImage || '',
+      userId
+    });
+    if (mediaVerdict.invalidFormat) {
+      res.status(400).json({
+        success: false,
+        message: mediaVerdict.reason || 'Invalid or unsupported embedded image format.'
+      });
+      return false;
+    }
+    if (mediaVerdict.unavailable) {
+      res.status(503).json({
+        success: false,
+        message: mediaVerdict.reason || 'Media safety moderation is temporarily unavailable. Please try again later.'
+      });
+      return false;
+    }
+    if (!mediaVerdict.allowed) {
+      const outcome = await enforceModerationOutcome({
+        userId,
+        contentType: `${contentType}_media`,
+        contentId,
+        rawExcerpt: title || coverImage || 'Embedded media',
+        verdict: mediaVerdict
+      });
+      res.status(outcome.httpStatus).json({
+        success: false,
+        message: mediaVerdict.reason || 'Embedded media or cover image violates READORA content safety rules.',
+        moderation: outcome
+      });
+      return false;
+    }
+  }
+
+  const combinedTitle = String(title || '').trim();
+  const combinedText = String(text || '').trim();
+  if (combinedTitle || combinedText) {
+    const verdict = await moderateText({
+      title: combinedTitle,
+      text: combinedText,
+      contentType,
+      userId
+    });
+    if (!verdict.allowed) {
+      const excerpt = [combinedTitle, combinedText].filter(Boolean).join(' — ').slice(0, 320);
+      const outcome = await enforceModerationOutcome({
+        userId,
+        contentType,
+        contentId,
+        rawExcerpt: excerpt,
+        verdict
+      });
+      res.status(outcome.httpStatus).json({
+        success: false,
+        message: verdict.reason || 'Content violates READORA community safety guidelines.',
+        moderation: outcome
+      });
+      return false;
+    }
+  }
+  return true;
+}
+
 // POST /api/posts/thought - Create a new thought card
-router.post('/thought', authMiddleware, async (req, res) => {
+router.post('/thought', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const { content, theme, category } = req.body;
 
@@ -348,6 +417,14 @@ router.post('/thought', authMiddleware, async (req, res) => {
     }
 
     const postId = 'thought_' + Date.now();
+    const safeOk = await enforceContentSafety(res, {
+      userId: req.user.id,
+      contentType: 'thought',
+      contentId: postId,
+      text: content.trim()
+    });
+    if (!safeOk) return;
+
     const author = await resolveAuthor(req, req.body);
 
     await db.runAsync(`
@@ -390,7 +467,7 @@ router.post('/thought', authMiddleware, async (req, res) => {
 });
 
 // POST /api/posts/article - Publish long-form article
-router.post('/article', authMiddleware, async (req, res) => {
+router.post('/article', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const { title, subtitle, category, coverImage, language } = req.body;
     const rawContent = req.body.content || req.body.fullContent;
@@ -433,6 +510,17 @@ router.post('/article', authMiddleware, async (req, res) => {
     }
 
     const postId = 'article_' + Date.now();
+    const safeOk = await enforceContentSafety(res, {
+      userId: req.user.id,
+      contentType: 'article',
+      contentId: postId,
+      title: title.trim(),
+      text: `${subtitle ? subtitle.trim() + '\n' : ''}${content.trim()}`,
+      rawContent: content.trim(),
+      coverImage: coverImage || ''
+    });
+    if (!safeOk) return;
+
     const author = await resolveAuthor(req, req.body);
     const readTime = `${Math.max(1, Math.ceil(words / 180))} min read`;
     const lang = (language === 'hi' || /[\u0900-\u097F]/.test(content)) ? 'hi' : 'en';
@@ -497,7 +585,7 @@ router.post('/article', authMiddleware, async (req, res) => {
 });
 
 // POST /api/posts/image - Publish photo/image social post (Instagram style)
-router.post('/image', authMiddleware, async (req, res) => {
+router.post('/image', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const { caption, imageUrl, category } = req.body;
 
@@ -506,6 +594,15 @@ router.post('/image', authMiddleware, async (req, res) => {
     }
 
     const postId = 'image_' + Date.now();
+    const safeOk = await enforceContentSafety(res, {
+      userId: req.user.id,
+      contentType: 'image_post',
+      contentId: postId,
+      text: (caption || '').trim(),
+      coverImage: imageUrl.trim()
+    });
+    if (!safeOk) return;
+
     const author = await resolveAuthor(req, req.body);
 
     await db.runAsync(`
@@ -559,11 +656,22 @@ router.get('/draft', authMiddleware, async (req, res) => {
 });
 
 // POST /api/posts/draft - Save or update author's article draft
-router.post('/draft', authMiddleware, async (req, res) => {
+router.post('/draft', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const { title, subtitle, content, category, coverImage } = req.body;
     const userId = req.user.id;
     const draftId = 'draft_' + userId;
+
+    const safeOk = await enforceContentSafety(res, {
+      userId,
+      contentType: 'draft',
+      contentId: draftId,
+      title: (title || '').trim(),
+      text: `${(subtitle || '').trim()}\n${(content || '').trim()}`.trim(),
+      rawContent: (content || '').trim(),
+      coverImage: coverImage || ''
+    });
+    if (!safeOk) return;
 
     await db.runAsync(`
       INSERT INTO drafts (id, user_id, title, subtitle, content, category, cover_image, updated_at)
@@ -607,7 +715,8 @@ router.delete('/draft', authMiddleware, async (req, res) => {
 router.get('/single/:id', optionalAuthMiddleware, async (req, res) => {
   try {
     const post = await db.getAsync(`SELECT * FROM posts WHERE id = ?`, [req.params.id]);
-    if (!post) {
+    const isAdminViewer = Boolean(req.userModeration && req.userModeration.isAdmin);
+    if (!post || (!isAdminViewer && post.moderation_status && post.moderation_status !== 'approved')) {
       return res.status(404).json({ success: false, message: 'Post or article not found.' });
     }
 
@@ -616,7 +725,7 @@ router.get('/single/:id', optionalAuthMiddleware, async (req, res) => {
 
     // Fetch related articles (same category or same author)
     const relatedRaw = await db.allAsync(
-      `SELECT * FROM posts WHERE id != ? AND (category = ? OR author_id = ?) AND type = 'article' ORDER BY created_at DESC LIMIT 3`,
+      `SELECT * FROM posts WHERE id != ? AND (category = ? OR author_id = ?) AND type = 'article' AND (moderation_status = 'approved' OR moderation_status IS NULL) ORDER BY created_at DESC LIMIT 3`,
       [post.id, post.category, post.author_id]
     );
     const related = await formatPosts(relatedRaw, currentUserId);
@@ -749,8 +858,8 @@ router.post('/:id/bookmark', authMiddleware, async (req, res) => {
   }
 });
 
-// POST /api/posts/:id/comment - Add comment (requires auth)
-router.post('/:id/comment', authMiddleware, async (req, res) => {
+// POST /api/posts/:id/comment - Add comment (requires auth + active account)
+router.post('/:id/comment', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const postId = req.params.id;
     const { text } = req.body;
@@ -759,13 +868,20 @@ router.post('/:id/comment', authMiddleware, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Comment text cannot be empty.' });
     }
 
-    const post = await db.getAsync(`SELECT id, author_id, type FROM posts WHERE id = ?`, [postId]);
-    if (!post) {
+    const post = await db.getAsync(`SELECT id, author_id, type, moderation_status FROM posts WHERE id = ?`, [postId]);
+    if (!post || (post.moderation_status && post.moderation_status !== 'approved')) {
       return res.status(404).json({ success: false, message: 'Post not found.' });
     }
 
     const commentId = `cmt_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const user_id = req.user.id;
+    const safeOk = await enforceContentSafety(res, {
+      userId: user_id,
+      contentType: 'comment',
+      contentId: commentId,
+      text: text.trim()
+    });
+    if (!safeOk) return;
     const u = await db.getAsync(`SELECT name FROM users WHERE id = ?`, [user_id]);
     const author_name = u ? u.name : req.user.name;
 
@@ -995,7 +1111,7 @@ router.post('/follow/:userId', authMiddleware, async (req, res) => {
 });
 
 // PUT /api/posts/:id - Edit an existing thought or article
-router.put('/:id', authMiddleware, async (req, res) => {
+router.put('/:id', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const postId = req.params.id;
     const post = await db.getAsync(`SELECT * FROM posts WHERE id = ?`, [postId]);
@@ -1022,6 +1138,17 @@ router.put('/:id', authMiddleware, async (req, res) => {
     const updatedCategory = category || post.category;
     const updatedTheme = theme || post.theme;
     const updatedCover = coverImage !== undefined ? coverImage : post.cover_image;
+
+    const safeOk = await enforceContentSafety(res, {
+      userId: req.user.id,
+      contentType: post.type || 'article',
+      contentId: postId,
+      title: updatedTitle || '',
+      text: `${updatedSubtitle || ''}\n${content.trim()}`.trim(),
+      rawContent: content.trim(),
+      coverImage: updatedCover || ''
+    });
+    if (!safeOk) return;
 
     let readTime = post.read_time;
     if (post.type === 'article') {

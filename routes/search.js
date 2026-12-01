@@ -23,6 +23,7 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
           FROM posts p
           JOIN posts_fts f ON p.title = f.title
           WHERE posts_fts MATCH ?
+            AND (p.moderation_status = 'approved' OR p.moderation_status IS NULL)
           LIMIT 10
         `, [ftsQuery]);
       }
@@ -35,7 +36,8 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
       essays = await db.allAsync(`
         SELECT id, author_id, title, subtitle, content, author_name as author, author_handle as handle, category, read_time as readTime, created_at, likes_count as likes, cover_image as coverImage
         FROM posts
-        WHERE LOWER(title) LIKE ? OR LOWER(content) LIKE ? OR LOWER(category) LIKE ? OR LOWER(author_name) LIKE ?
+        WHERE (moderation_status = 'approved' OR moderation_status IS NULL)
+          AND (LOWER(title) LIKE ? OR LOWER(content) LIKE ? OR LOWER(category) LIKE ? OR LOWER(author_name) LIKE ?)
         ORDER BY created_at DESC
         LIMIT 10
       `, [s, s, s, s]);
@@ -49,6 +51,7 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
         (SELECT COUNT(*) FROM follows WHERE following_id = users.id) as followers
       FROM users
       WHERE (LOWER(name) LIKE ? OR LOWER(handle) LIKE ? OR LOWER(bio) LIKE ?)
+        AND COALESCE(moderation_status, 'active') != 'permanently_banned'
         ${currentUserId ? `AND NOT EXISTS (
           SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = users.id) OR (b.blocker_id = users.id AND b.blocked_id = ?)
         )` : ''}
@@ -60,7 +63,8 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
     const topics = await db.allAsync(`
       SELECT category as name, COUNT(*) as count
       FROM posts
-      WHERE LOWER(category) LIKE ?
+      WHERE (moderation_status = 'approved' OR moderation_status IS NULL)
+        AND LOWER(category) LIKE ?
       GROUP BY category
       LIMIT 6
     `, [sTopic]);

@@ -4,9 +4,21 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const multer = require('multer');
+const rateLimit = require('express-rate-limit');
 const sharp = require('sharp');
 const { db } = require('../db/database');
-const { authMiddleware, optionalAuthMiddleware } = require('../middleware/authMiddleware');
+const { authMiddleware, optionalAuthMiddleware, requirePostingAllowed } = require('../middleware/authMiddleware');
+const { moderateImage, enforceModerationOutcome } = require('../utils/moderation');
+
+const avatarRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  skip: () => process.env.NODE_ENV === 'test',
+  keyGenerator: (req) => String((req.user && req.user.id) || 'anon'),
+  message: { success: false, message: 'Too many avatar updates. Please wait before trying again.' },
+  standardHeaders: true,
+  legacyHeaders: false
+});
 
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, '..', 'uploads');
 const AVATAR_DIR = path.join(UPLOAD_DIR, 'avatars');
@@ -37,8 +49,8 @@ function verifyImageMagicBytes(buffer) {
   return false;
 }
 
-// POST /api/users/avatar - Upload profile picture (Phase 3)
-router.post('/avatar', authMiddleware, upload.single('avatar'), async (req, res) => {
+// POST /api/users/avatar - Upload profile picture (moderated BEFORE disk write)
+router.post('/avatar', authMiddleware, requirePostingAllowed, avatarRateLimiter, upload.single('avatar'), async (req, res) => {
   try {
     if (!req.file || !req.file.buffer) {
       return res.status(400).json({ success: false, message: 'Please select an image file to upload.' });
@@ -52,6 +64,46 @@ router.post('/avatar', authMiddleware, upload.single('avatar'), async (req, res)
       });
     }
 
+    const modResult = await moderateImage({
+      buffer: req.file.buffer,
+      mimeType: `image/${detectedType}`,
+      filename: req.file.originalname || 'avatar',
+      contentType: 'avatar',
+      userId: req.user.id
+    });
+
+    if (modResult.invalidFormat) {
+      return res.status(400).json({
+        success: false,
+        message: modResult.reason || 'Invalid or corrupted avatar image file.'
+      });
+    }
+
+    if (modResult.unavailable) {
+      return res.status(503).json({
+        success: false,
+        message: modResult.reason || 'Image safety moderation is temporarily unavailable. Please try again later.'
+      });
+    }
+
+    if (!modResult.allowed) {
+      const outcome = await enforceModerationOutcome({
+        userId: req.user.id,
+        contentType: 'avatar',
+        contentId: req.user.id,
+        rawExcerpt: req.file.originalname || 'Profile picture upload',
+        verdict: modResult,
+        buffer: req.file.buffer,
+        mimeType: modResult.sanitizedMime || `image/${detectedType}`
+      });
+      return res.status(outcome.httpStatus).json({
+        success: false,
+        message: modResult.reason || 'Profile picture violates READORA content safety rules.',
+        moderation: outcome
+      });
+    }
+
+    const cleanBuffer = modResult.sanitizedBuffer || req.file.buffer;
     const userId = req.user.id;
     const baseFilename = `avatar_${userId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
     const file512 = `${baseFilename}_512.webp`;
@@ -60,12 +112,12 @@ router.post('/avatar', authMiddleware, upload.single('avatar'), async (req, res)
     const path128 = path.join(AVATAR_DIR, file128);
 
     // Sharp square center crop and export to WebP quality 80
-    await sharp(req.file.buffer)
+    await sharp(cleanBuffer)
       .resize(512, 512, { fit: 'cover', position: 'center' })
       .webp({ quality: 80 })
       .toFile(path512);
 
-    await sharp(req.file.buffer)
+    await sharp(cleanBuffer)
       .resize(128, 128, { fit: 'cover', position: 'center' })
       .webp({ quality: 80 })
       .toFile(path128);
@@ -89,7 +141,7 @@ router.post('/avatar', authMiddleware, upload.single('avatar'), async (req, res)
 });
 
 // DELETE /api/users/avatar - Remove profile picture (fallback to initials)
-router.delete('/avatar', authMiddleware, async (req, res) => {
+router.delete('/avatar', authMiddleware, requirePostingAllowed, async (req, res) => {
   try {
     const userId = req.user.id;
     const baseFilename = `avatar_${userId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
