@@ -437,6 +437,78 @@ async function run() {
     assert(appJs.includes('/api/auth/logout'), 'app.js logout() must call /api/auth/logout');
   });
 
+  // 9. Production Cookie Security, Proxy Trust, CORS & Dynamic Callback URLs
+  await test('9. Production cookie security, trust proxy, CORS & CALLBACK_URL/SERVER_URL resolution work cleanly', async () => {
+    const serverJs = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    assert(serverJs.includes("app.set('trust proxy', 1)"), 'server.js must set trust proxy = 1');
+    assert(serverJs.includes('CLIENT_URL') && serverJs.includes('credentials: true'), 'server.js must configure CORS with CLIENT_URL and credentials: true');
+
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevGoogleCallback = process.env.GOOGLE_CALLBACK_URL;
+    const prevCallbackUrl = process.env.CALLBACK_URL;
+    const prevServerUrl = process.env.SERVER_URL;
+
+    try {
+      // Check CALLBACK_URL fallback when GOOGLE_CALLBACK_URL is unset
+      delete process.env.GOOGLE_CALLBACK_URL;
+      process.env.CALLBACK_URL = 'https://readora-app.onrender.com/api/auth/google/callback';
+      delete process.env.SERVER_URL;
+
+      let cfgRes = await request('GET', '/api/auth/google/config');
+      assert(cfgRes.status === 200 && cfgRes.data.callbackUrl === 'https://readora-app.onrender.com/api/auth/google/callback', `Expected CALLBACK_URL fallback, got ${cfgRes.data.callbackUrl}`);
+
+      // Check SERVER_URL fallback when both GOOGLE_CALLBACK_URL and CALLBACK_URL are unset
+      delete process.env.CALLBACK_URL;
+      process.env.SERVER_URL = 'https://readora-custom.onrender.com/';
+      cfgRes = await request('GET', '/api/auth/google/config');
+      assert(cfgRes.status === 200 && cfgRes.data.callbackUrl === 'https://readora-custom.onrender.com/api/auth/google/callback', `Expected SERVER_URL fallback, got ${cfgRes.data.callbackUrl}`);
+
+      // Guard against misconfigured localhost GOOGLE_CALLBACK_URL on Render host
+      delete process.env.SERVER_URL;
+      process.env.GOOGLE_CALLBACK_URL = 'http://localhost:5000/api/auth/google/callback';
+      cfgRes = await request('GET', '/api/auth/google/config', null, { Host: 'readora-app.onrender.com' });
+      assert(cfgRes.status === 200 && cfgRes.data.callbackUrl === 'https://readora-app.onrender.com/api/auth/google/callback', `Expected Render HTTPS callback when localhost env is leaked, got ${cfgRes.data.callbackUrl}`);
+
+      // Restore localhost behavior for localhost Host requests
+      cfgRes = await request('GET', '/api/auth/google/config');
+      assert(cfgRes.status === 200 && cfgRes.data.callbackUrl === 'http://localhost:5000/api/auth/google/callback', `Expected localhost callback on localhost Host, got ${cfgRes.data.callbackUrl}`);
+
+      // Check non-production OAuth state cookie attributes
+      process.env.NODE_ENV = 'development';
+      const devOauthRes = await request('GET', '/api/auth/google');
+      assert(devOauthRes.status === 302, `Expected 302 in dev mode, got ${devOauthRes.status}`);
+      const devCookies = devOauthRes.headers['set-cookie'] || [];
+      const devStateCookie = devCookies.find(c => c.startsWith('readora_oauth_state='));
+      assert(devStateCookie, 'Dev OAuth start must set readora_oauth_state cookie');
+      assert(/SameSite=Lax/i.test(devStateCookie), `Expected SameSite=Lax in dev cookie, got ${devStateCookie}`);
+      assert(!/;\s*Secure(?:;|$)/i.test(devStateCookie), `Did not expect Secure in dev cookie, got ${devStateCookie}`);
+      assert(/Path=\/(?:;|$)/i.test(devStateCookie), `Expected Path=/ in dev cookie, got ${devStateCookie}`);
+
+      // Check production OAuth state cookie attributes (Secure + SameSite=None + Path=/)
+      process.env.NODE_ENV = 'production';
+      const prodOauthRes = await request('GET', '/api/auth/google');
+      assert(prodOauthRes.status === 302, `Expected 302 in prod mode, got ${prodOauthRes.status}`);
+      const prodCookies = prodOauthRes.headers['set-cookie'] || [];
+      const prodStateCookie = prodCookies.find(c => c.startsWith('readora_oauth_state='));
+      assert(prodStateCookie, 'Prod OAuth start must set readora_oauth_state cookie');
+      assert(/SameSite=None/i.test(prodStateCookie), `Expected SameSite=None in prod cookie, got ${prodStateCookie}`);
+      assert(/;\s*Secure(?:;|$)/i.test(prodStateCookie), `Expected Secure in prod cookie, got ${prodStateCookie}`);
+      assert(/Path=\/(?:;|$)/i.test(prodStateCookie), `Expected Path=/ in prod cookie, got ${prodStateCookie}`);
+
+      // Check production CSRF endpoint cookie attributes
+      const prodCsrfRes = await request('GET', '/api/auth/csrf-token');
+      assert(prodCsrfRes.status === 200, `Expected 200 from /csrf-token, got ${prodCsrfRes.status}`);
+      const csrfCookies = prodCsrfRes.headers['set-cookie'] || [];
+      const prodCsrfCookie = csrfCookies.find(c => c.startsWith('readora_csrf='));
+      assert(prodCsrfCookie && /SameSite=None/i.test(prodCsrfCookie) && /;\s*Secure(?:;|$)/i.test(prodCsrfCookie), `Expected Secure + SameSite=None on CSRF cookie in prod, got ${prodCsrfCookie}`);
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
+      if (prevGoogleCallback === undefined) delete process.env.GOOGLE_CALLBACK_URL; else process.env.GOOGLE_CALLBACK_URL = prevGoogleCallback;
+      if (prevCallbackUrl === undefined) delete process.env.CALLBACK_URL; else process.env.CALLBACK_URL = prevCallbackUrl;
+      if (prevServerUrl === undefined) delete process.env.SERVER_URL; else process.env.SERVER_URL = prevServerUrl;
+    }
+  });
+
   if (serverInstance) serverInstance.close();
   cleanTestDb();
 

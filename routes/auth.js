@@ -547,22 +547,19 @@ router.post('/login', authLimiter, async (req, res) => {
       { expiresIn: '30d' }
     );
 
+    const cookieOpts = getCookieSecurityOptions();
     res.cookie('token', token, {
       httpOnly: true,
-      secure: IS_PROD,
-      sameSite: 'lax',
+      ...cookieOpts,
       maxAge: 30 * 24 * 60 * 60 * 1000
     });
 
-    const crypto = require('crypto');
     let csrfToken = req.cookies && req.cookies.readora_csrf;
     if (!csrfToken) {
       csrfToken = crypto.randomBytes(32).toString('hex');
       res.cookie('readora_csrf', csrfToken, {
         httpOnly: false,
-        secure: IS_PROD,
-        sameSite: 'lax',
-        path: '/'
+        ...cookieOpts
       });
     }
 
@@ -590,13 +587,10 @@ router.post('/login', authLimiter, async (req, res) => {
 router.get('/csrf-token', (req, res) => {
   let token = req.cookies && req.cookies.readora_csrf;
   if (!token) {
-    const crypto = require('crypto');
     token = crypto.randomBytes(32).toString('hex');
     res.cookie('readora_csrf', token, {
       httpOnly: false,
-      secure: IS_PROD,
-      sameSite: 'lax',
-      path: '/'
+      ...getCookieSecurityOptions()
     });
   }
   res.json({ success: true, csrfToken: token });
@@ -604,17 +598,14 @@ router.get('/csrf-token', (req, res) => {
 
 // POST /api/auth/logout - Clear session and CSRF cookies
 router.post('/logout', (req, res) => {
+  const cookieOpts = getCookieSecurityOptions();
   res.clearCookie('token', {
     httpOnly: true,
-    secure: IS_PROD,
-    sameSite: 'lax',
-    path: '/'
+    ...cookieOpts
   });
   res.clearCookie('readora_csrf', {
     httpOnly: false,
-    secure: IS_PROD,
-    sameSite: 'lax',
-    path: '/'
+    ...cookieOpts
   });
   res.json({ success: true, message: 'Logged out successfully.' });
 });
@@ -624,6 +615,15 @@ router.post('/logout', (req, res) => {
 // ============================================================================
 const OAUTH_STATE_COOKIE = 'readora_oauth_state';
 const VALID_GOOGLE_ISSUERS = new Set(['accounts.google.com', 'https://accounts.google.com']);
+
+function getCookieSecurityOptions() {
+  const prod = process.env.NODE_ENV === 'production';
+  return {
+    secure: prod,
+    sameSite: prod ? 'none' : 'lax',
+    path: '/'
+  };
+}
 
 let testGoogleAdapter = null;
 if (isTest) {
@@ -635,17 +635,27 @@ if (isTest) {
 function getGoogleOAuthConfig(req) {
   const clientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
   const clientSecret = (process.env.GOOGLE_CLIENT_SECRET || '').trim();
-  const explicitCallback = (process.env.GOOGLE_CALLBACK_URL || '').trim();
+  const explicitCallback = (process.env.GOOGLE_CALLBACK_URL || process.env.CALLBACK_URL || '').trim();
+  const serverUrl = (process.env.SERVER_URL || '').trim().replace(/\/$/, '');
   const host = req && typeof req.get === 'function' ? req.get('host') : '';
-  const proto = req && req.protocol ? req.protocol : 'http';
-  const derivedCallback = host
-    ? `${proto}://${host}/api/auth/google/callback`
-    : 'http://localhost:5000/api/auth/google/callback';
+  const forwardedProto = req && typeof req.get === 'function' ? (req.get('x-forwarded-proto') || '').split(',')[0].trim() : '';
+  const isRenderHost = /\.onrender\.com$/i.test(host || '');
+  const proto = forwardedProto || (isRenderHost ? 'https' : (req && req.protocol ? req.protocol : 'http'));
+
+  const isLoopbackUrl = (u) => /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(u);
+  const isLocalHost = !host || /^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host);
+  const usableExplicitCallback = (explicitCallback && (!isLoopbackUrl(explicitCallback) || isLocalHost))
+    ? explicitCallback
+    : '';
+
+  const derivedCallback = serverUrl
+    ? `${serverUrl}/api/auth/google/callback`
+    : (host ? `${proto}://${host}/api/auth/google/callback` : 'http://localhost:5000/api/auth/google/callback');
 
   return {
     clientId,
     clientSecret,
-    callbackUrl: explicitCallback || derivedCallback,
+    callbackUrl: usableExplicitCallback || derivedCallback,
     gsiConfigured: Boolean(clientId),
     redirectConfigured: Boolean(clientId && clientSecret)
   };
@@ -756,20 +766,17 @@ function issueAuthSession(req, res, user) {
     { expiresIn: '30d' }
   );
 
+  const cookieOpts = getCookieSecurityOptions();
   res.cookie('token', token, {
     httpOnly: true,
-    secure: IS_PROD,
-    sameSite: 'lax',
-    path: '/',
+    ...cookieOpts,
     maxAge: 30 * 24 * 60 * 60 * 1000
   });
 
   const csrfToken = crypto.randomBytes(32).toString('hex');
   res.cookie('readora_csrf', csrfToken, {
     httpOnly: false,
-    secure: IS_PROD,
-    sameSite: 'lax',
-    path: '/'
+    ...cookieOpts
   });
 
   return { token, csrfToken };
@@ -875,9 +882,7 @@ router.get('/google', (req, res) => {
 
   res.cookie(OAUTH_STATE_COOKIE, stateToken, {
     httpOnly: true,
-    secure: IS_PROD,
-    sameSite: 'lax',
-    path: '/api/auth/google',
+    ...getCookieSecurityOptions(),
     maxAge: 10 * 60 * 1000
   });
 
@@ -898,7 +903,10 @@ router.get('/google', (req, res) => {
 router.get('/google/callback', async (req, res) => {
   const cfg = getGoogleOAuthConfig(req);
   const stateCookie = req.cookies && req.cookies[OAUTH_STATE_COOKIE];
-  res.clearCookie(OAUTH_STATE_COOKIE, { path: '/api/auth/google' });
+  const cookieOpts = getCookieSecurityOptions();
+  res.clearCookie(OAUTH_STATE_COOKIE, { httpOnly: true, ...cookieOpts });
+  // Clear legacy path-scoped cookie if present
+  res.clearCookie(OAUTH_STATE_COOKIE, { httpOnly: true, secure: cookieOpts.secure, sameSite: cookieOpts.sameSite, path: '/api/auth/google' });
 
   let fallbackPath = '/login';
   let decodedState = null;
@@ -926,6 +934,15 @@ router.get('/google/callback', async (req, res) => {
 
   const { code, state } = req.query;
   if (!decodedState || !code || !state || state !== decodedState.state) {
+    console.warn('Google OAuth callback state check failed:', {
+      hasStateCookie: Boolean(stateCookie),
+      stateTokenValid: Boolean(decodedState),
+      hasCode: Boolean(code),
+      hasQueryState: Boolean(state),
+      stateMatch: Boolean(decodedState && state === decodedState.state),
+      host: req.get('host'),
+      proto: req.protocol
+    });
     return redirectWithError('Invalid or expired Google authentication state. Please try again.');
   }
 

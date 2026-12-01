@@ -14,11 +14,12 @@ function generateCsrfToken() {
  */
 function ensureCsrfCookie(req, res, next) {
   if (!req.cookies || !req.cookies[CSRF_COOKIE_NAME]) {
+    const prod = process.env.NODE_ENV === 'production';
     const token = generateCsrfToken();
     res.cookie(CSRF_COOKIE_NAME, token, {
       httpOnly: false,
-      secure: isProd,
-      sameSite: 'lax',
+      secure: prod,
+      sameSite: prod ? 'none' : 'lax',
       path: '/'
     });
     req.cookies = req.cookies || {};

@@ -65,7 +65,25 @@ app.use((req, res, next) => {
 });
 
 // CORS and Body Parsing Middlewares
-app.use(cors());
+const isProduction = process.env.NODE_ENV === 'production';
+const configuredClientUrls = [process.env.CLIENT_URL, process.env.SERVER_URL, process.env.APP_URL]
+  .filter(Boolean)
+  .map((url) => url.trim().replace(/\/$/, ''));
+
+app.use(cors({
+  origin: (origin, callback) => {
+    // Allow same-origin / non-browser requests (no Origin header) and all origins in non-production
+    if (!origin || !isProduction) {
+      return callback(null, true);
+    }
+    const cleanOrigin = origin.replace(/\/$/, '');
+    if (configuredClientUrls.length === 0 || configuredClientUrls.includes(cleanOrigin) || /\.onrender\.com$/i.test(cleanOrigin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+  credentials: true
+}));
 app.use(cookieParser());
 app.use(ensureCsrfCookie);
 app.use(express.json({ limit: '10mb' }));
