@@ -442,6 +442,7 @@ async function run() {
     const serverJs = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
     assert(serverJs.includes("app.set('trust proxy', 1)"), 'server.js must set trust proxy = 1');
     assert(serverJs.includes('CLIENT_URL') && serverJs.includes('credentials: true'), 'server.js must configure CORS with CLIENT_URL and credentials: true');
+    assert(serverJs.includes('scriptSrcAttr') && serverJs.includes("'unsafe-inline'"), 'server.js CSP must allow scriptSrcAttr unsafe-inline for onclick UI actions');
 
     const prevNodeEnv = process.env.NODE_ENV;
     const prevGoogleCallback = process.env.GOOGLE_CALLBACK_URL;

@@ -2251,9 +2251,10 @@ class ReadoraApp {
     }
     const method = currentlyFollowing ? 'DELETE' : 'POST';
     try {
-      const res = await fetch(`${this.apiBase}/api/users/${authorId}/follow`, {
+      const res = await fetch(`${this.apiBase}/api/users/${encodeURIComponent(authorId)}/follow`, {
         method,
-        headers: this.authHeaders()
+        headers: this.authHeaders(),
+        credentials: 'include'
       });
       const data = await res.json();
       if (data.success) {
