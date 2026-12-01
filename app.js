@@ -3359,7 +3359,7 @@ class ReadoraApp {
             </div>
             ${items.map(n => {
               const actorHref = profileLink({ id: n.actor && n.actor.id, handle: n.actor && n.actor.handle });
-              const showReqActions = n.type === 'friend_request' && !n.read && n.actor && n.actor.id;
+              const showReqActions = n.type === 'friend_request' && (n.request_status ? n.request_status === 'pending' : !n.read) && n.actor && n.actor.id;
               return `
               <div style="display:flex; gap:0.75rem; align-items:flex-start; padding:0.65rem 0; border-bottom:1px solid var(--rule); ${n.read ? 'opacity:0.75;' : 'font-weight:500;'}">
                 <a href="${actorHref}" onclick="document.getElementById('notifications-modal') && document.getElementById('notifications-modal').classList.remove('active');" title="${esc(n.actor.name || 'View profile')}">
@@ -3372,11 +3372,11 @@ class ReadoraApp {
                   </div>
                   <div style="font-size:0.75rem; color:var(--ink-muted); margin-top:0.2rem;" class="tabular-nums">${esc(formatIndianDate(n.created_at))}</div>
                   ${showReqActions ? `
-                    <div style="display:flex; gap:0.5rem; margin-top:0.5rem;">
+                    <div id="notif-req-actions-${esc(n.id)}" style="display:flex; gap:0.5rem; margin-top:0.5rem;">
                       <button type="button" class="btn-write-primary" style="font-size:0.78rem; padding:0.3rem 0.7rem;"
-                              onclick="window.readoraApp.respondToConnectionNotification('${esc(n.actor.id)}', true)">Accept</button>
+                              onclick="window.readoraApp.respondToConnectionNotification('${esc(n.actor.id)}', true, '${esc(n.id)}', '${esc(n.actor.name || 'User')}')">Accept</button>
                       <button type="button" class="btn-icon-quiet" style="font-size:0.78rem; padding:0.28rem 0.65rem; border:1px solid var(--rule); color:var(--accent);"
-                              onclick="window.readoraApp.respondToConnectionNotification('${esc(n.actor.id)}', false)">Reject</button>
+                              onclick="window.readoraApp.respondToConnectionNotification('${esc(n.actor.id)}', false, '${esc(n.id)}', '${esc(n.actor.name || 'User')}')">Reject</button>
                     </div>
                   ` : ''}
                 </div>
@@ -3397,11 +3397,15 @@ class ReadoraApp {
     }
   }
 
-  async respondToConnectionNotification(actorId, accept) {
+  async respondToConnectionNotification(actorId, accept, notifId = '', actorName = 'User') {
+    const actionsRow = notifId ? document.getElementById(`notif-req-actions-${notifId}`) : null;
+    if (actionsRow) {
+      actionsRow.querySelectorAll('button').forEach(b => { b.disabled = true; });
+    }
     if (accept) {
-      await this.acceptConnectionRequest(actorId, 'User', false);
+      await this.acceptConnectionRequest(actorId, actorName, false);
     } else {
-      await this.rejectConnectionRequest(actorId, 'User', false);
+      await this.rejectConnectionRequest(actorId, actorName, false);
     }
     await this.loadNotifications();
     this.pollNotifications();

@@ -197,6 +197,11 @@ async function run() {
       const accRes = await request('POST', '/api/friends/accept', { requesterId: idA }, { Authorization: `Bearer ${tokenB}` });
       assert(accRes.status === 200 && accRes.body.status === 'friends' && accRes.body.connectionStatus === 'connected', 'Accept must establish connected status');
 
+      // Accepted friend_request notification must disappear immediately (including on repeat accept)
+      const notifBAfterAccept = await request('GET', '/api/notifications', null, { Authorization: `Bearer ${tokenB}` });
+      const staleReqNotifs = notifBAfterAccept.body.notifications.today.filter(n => n.type === 'friend_request' && n.actor.id === idA);
+      assert(staleReqNotifs.length === 0, `Accepted friend_request notification must be cleared, found ${staleReqNotifs.length}`);
+
       // Both users see connection status on status & connections list
       const stA = await request('GET', `/api/friends/status/${idB}`, null, { Authorization: `Bearer ${tokenA}` });
       const stB = await request('GET', `/api/friends/status/${idA}`, null, { Authorization: `Bearer ${tokenB}` });

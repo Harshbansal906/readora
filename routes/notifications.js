@@ -51,7 +51,28 @@ router.get(['/', '/list'], authMiddleware, async (req, res) => {
       earlier: []
     };
 
-    (rawNotifs || []).forEach(notif => {
+    const list = rawNotifs || [];
+    const hasFriendRequests = list.some(n => n.type === 'friend_request');
+    const pendingRequesters = new Set();
+    if (hasFriendRequests) {
+      const pendingRows = await db.allAsync(
+        `SELECT requester_id FROM friendships WHERE addressee_id = ? AND status = 'pending'`,
+        [userId]
+      );
+      for (const r of (pendingRows || [])) {
+        pendingRequesters.add(r.requester_id);
+      }
+    }
+
+    const activeNotifs = [];
+    const staleNotifIds = [];
+    for (const notif of list) {
+      if (notif.type === 'friend_request' && !pendingRequesters.has(notif.actor_id)) {
+        staleNotifIds.push(notif.id);
+        continue;
+      }
+      activeNotifs.push(notif);
+
       let parsedPayload = {};
       if (notif.payload) {
         try { parsedPayload = JSON.parse(notif.payload); } catch (e) {}
@@ -60,6 +81,7 @@ router.get(['/', '/list'], authMiddleware, async (req, res) => {
       const item = {
         id: notif.id,
         type: notif.type,
+        request_status: notif.type === 'friend_request' ? 'pending' : null,
         actor: {
           id: notif.actor_id,
           name: notif.actor_name || 'Reader',
@@ -75,15 +97,21 @@ router.get(['/', '/list'], authMiddleware, async (req, res) => {
 
       const group = categorizeNotification(notif.created_at);
       grouped[group].push(item);
-    });
+    }
 
-    const unreadCount = (rawNotifs || []).filter(n => !n.read_at && !n.is_read).length;
+    if (staleNotifIds.length > 0) {
+      for (const staleId of staleNotifIds) {
+        db.runAsync(`DELETE FROM notifications WHERE id = ?`, [staleId]).catch(() => {});
+      }
+    }
+
+    const unreadCount = activeNotifs.filter(n => !n.read_at && !n.is_read).length;
 
     res.json({
       success: true,
       unreadCount,
       notifications: grouped,
-      all: rawNotifs
+      all: activeNotifs
     });
   } catch (error) {
     console.error('Fetch notifications error:', error);
@@ -96,8 +124,18 @@ router.get('/unread-count', authMiddleware, async (req, res) => {
   try {
     const userId = req.user.id;
     const row = await db.getAsync(`
-      SELECT COUNT(*) as count FROM notifications 
-      WHERE user_id = ? AND (read_at IS NULL AND (is_read = 0 OR is_read IS NULL))
+      SELECT COUNT(*) as count FROM notifications
+      WHERE user_id = ?
+        AND (read_at IS NULL AND (is_read = 0 OR is_read IS NULL))
+        AND (
+          type != 'friend_request'
+          OR EXISTS (
+            SELECT 1 FROM friendships f
+            WHERE f.requester_id = notifications.actor_id
+              AND f.addressee_id = notifications.user_id
+              AND f.status = 'pending'
+          )
+        )
     `, [userId]);
 
     res.json({ success: true, count: row ? Number(row.count) : 0 });

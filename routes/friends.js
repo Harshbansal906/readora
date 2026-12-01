@@ -40,6 +40,15 @@ async function syncMutualFollows(userA, userB) {
   } catch (e) {}
 }
 
+async function clearFriendRequestNotification(recipientId, actorId) {
+  try {
+    await db.runAsync(
+      `DELETE FROM notifications WHERE user_id = ? AND actor_id = ? AND type = 'friend_request'`,
+      [recipientId, actorId]
+    );
+  } catch (e) {}
+}
+
 // GET /api/friends/status/:userId - Get connection/friendship status with target user
 router.get('/status/:userId', authMiddleware, async (req, res) => {
   try {
@@ -123,10 +132,7 @@ router.post('/request', authMiddleware, requirePostingAllowed, async (req, res) 
         WHERE requester_id = ? AND addressee_id = ?
       `, [targetUserId, requesterId]);
       await syncMutualFollows(requesterId, targetUserId);
-      await db.runAsync(
-        `UPDATE notifications SET is_read = 1, read_at = CURRENT_TIMESTAMP WHERE user_id = ? AND actor_id = ? AND type = 'friend_request'`,
-        [requesterId, targetUserId]
-      ).catch(() => {});
+      await clearFriendRequestNotification(requesterId, targetUserId);
 
       const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       await db.runAsync(`
@@ -182,6 +188,7 @@ router.post('/accept', authMiddleware, requirePostingAllowed, async (req, res) =
     `, [requesterId, addresseeId]);
 
     if (!row) {
+      await clearFriendRequestNotification(addresseeId, requesterId);
       const accepted = await db.getAsync(
         `SELECT * FROM friendships WHERE ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)) AND status = 'accepted'`,
         [requesterId, addresseeId, addresseeId, requesterId]
@@ -194,6 +201,7 @@ router.post('/accept', authMiddleware, requirePostingAllowed, async (req, res) =
 
     const requesterUser = await db.getAsync(`SELECT id FROM users WHERE id = ?`, [requesterId]);
     if (!requesterUser) {
+      await clearFriendRequestNotification(addresseeId, requesterId);
       await db.runAsync(`DELETE FROM friendships WHERE requester_id = ? AND addressee_id = ?`, [requesterId, addresseeId]);
       return res.status(404).json({ success: false, message: 'Requester account no longer exists.' });
     }
@@ -203,11 +211,8 @@ router.post('/accept', authMiddleware, requirePostingAllowed, async (req, res) =
     `, [requesterId, addresseeId]);
     await syncMutualFollows(addresseeId, requesterId);
 
-    // Mark corresponding incoming request notifications as read
-    await db.runAsync(
-      `UPDATE notifications SET is_read = 1, read_at = CURRENT_TIMESTAMP WHERE user_id = ? AND actor_id = ? AND type = 'friend_request'`,
-      [addresseeId, requesterId]
-    ).catch(() => {});
+    // Clear the actionable incoming request notification cleanly
+    await clearFriendRequestNotification(addresseeId, requesterId);
 
     // Send notification to requester
     const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
@@ -236,10 +241,7 @@ router.post(['/decline', '/reject'], authMiddleware, async (req, res) => {
       DELETE FROM friendships WHERE requester_id = ? AND addressee_id = ? AND status = 'pending'
     `, [requesterId, addresseeId]);
 
-    await db.runAsync(
-      `UPDATE notifications SET is_read = 1, read_at = CURRENT_TIMESTAMP WHERE user_id = ? AND actor_id = ? AND type = 'friend_request'`,
-      [addresseeId, requesterId]
-    ).catch(() => {});
+    await clearFriendRequestNotification(addresseeId, requesterId);
 
     res.json({ success: true, message: 'Connection request declined.', status: 'none', connectionStatus: 'none' });
   } catch (error) {
