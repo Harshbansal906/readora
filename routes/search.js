@@ -19,7 +19,7 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
       if (ftsWords.length > 0) {
         const ftsQuery = ftsWords.map(w => `"${w}"*`).join(' OR ');
         essays = await db.allAsync(`
-          SELECT p.id, p.title, p.subtitle, p.content, p.author_name as author, p.author_handle as handle, p.category, p.read_time as readTime, p.created_at, p.likes_count as likes, p.cover_image as coverImage
+          SELECT p.id, p.author_id, p.title, p.subtitle, p.content, p.author_name as author, p.author_handle as handle, p.category, p.read_time as readTime, p.created_at, p.likes_count as likes, p.cover_image as coverImage
           FROM posts p
           JOIN posts_fts f ON p.title = f.title
           WHERE posts_fts MATCH ?
@@ -33,7 +33,7 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
     if (!essays || essays.length === 0) {
       const s = `%${q.toLowerCase()}%`;
       essays = await db.allAsync(`
-        SELECT id, title, subtitle, content, author_name as author, author_handle as handle, category, read_time as readTime, created_at, likes_count as likes, cover_image as coverImage
+        SELECT id, author_id, title, subtitle, content, author_name as author, author_handle as handle, category, read_time as readTime, created_at, likes_count as likes, cover_image as coverImage
         FROM posts
         WHERE LOWER(title) LIKE ? OR LOWER(content) LIKE ? OR LOWER(category) LIKE ? OR LOWER(author_name) LIKE ?
         ORDER BY created_at DESC
@@ -43,13 +43,17 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
 
     // 2. Search Writers / Creators
     const sUser = `%${q.toLowerCase()}%`;
+    const currentUserId = req.user ? req.user.id : null;
     const rawWriters = await db.allAsync(`
       SELECT id, name, handle, avatar, avatar_url, bio,
         (SELECT COUNT(*) FROM follows WHERE following_id = users.id) as followers
       FROM users
-      WHERE LOWER(name) LIKE ? OR LOWER(handle) LIKE ? OR LOWER(bio) LIKE ?
+      WHERE (LOWER(name) LIKE ? OR LOWER(handle) LIKE ? OR LOWER(bio) LIKE ?)
+        ${currentUserId ? `AND NOT EXISTS (
+          SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = users.id) OR (b.blocker_id = users.id AND b.blocked_id = ?)
+        )` : ''}
       LIMIT 6
-    `, [sUser, sUser, sUser]);
+    `, currentUserId ? [sUser, sUser, sUser, currentUserId, currentUserId] : [sUser, sUser, sUser]);
 
     // 3. Search Topics
     const sTopic = `%${q.toLowerCase()}%`;
@@ -66,6 +70,7 @@ router.get('/', optionalAuthMiddleware, async (req, res) => {
       query: q,
       essays: (essays || []).map(e => ({
         id: e.id,
+        author_id: e.author_id || null,
         title: e.title,
         subtitle: e.subtitle,
         excerpt: e.subtitle || (e.content && e.content.length > 140 ? e.content.substring(0, 140) + '...' : e.content),

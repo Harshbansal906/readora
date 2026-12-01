@@ -59,6 +59,7 @@
       <div class="header-actions">
         <a href="#/" id="nav-home-btn" class="nav-text-link active">Essays</a>
         <a href="#/explore" id="nav-explore-btn" class="nav-text-link">Explore</a>
+        <a href="#/connections" id="nav-connections-btn" class="nav-text-link">Connections</a>
         <a href="#/saved" id="nav-saved-btn" class="nav-text-link">Saved</a>
         <a href="#/settings" id="nav-settings-btn" class="nav-text-link">Settings</a>
 
@@ -161,8 +162,10 @@
       <div id="settings-view" class="settings-view" style="display:none;"></div>
 
       <!-- Messages View (populated on route #/messages) -->
-
       <div id="messages-view" class="messages-view" style="display:none;"></div>
+
+      <!-- Connections View (populated on route #/connections) -->
+      <div id="connections-view" class="connections-view" style="display:none;"></div>
 
       <!-- Main Publication Feed View -->
       <div id="feed-view" class="feed-view">
@@ -208,7 +211,7 @@
               Solitude</h4>
             <p class="reading-now-excerpt">Why deep creative work demands physical boundaries and an unconnected
               thinking room.</p>
-            <div class="reading-now-byline">Julian Mercer · 11 min read</div>
+            <div class="reading-now-byline"><a class="author-link" href="#/u/%40jmercer">Julian Mercer</a> · 11 min read</div>
           </article>
           <article class="reading-now-item">
             <div class="reading-now-label">Essay</div>
@@ -217,7 +220,7 @@
               Defense of the Slow Journal</h4>
             <p class="reading-now-excerpt">How the brevity of modern feeds trains cognitive habits away from sustained
               reflection.</p>
-            <div class="reading-now-byline">Elena Vance · 8 min read</div>
+            <div class="reading-now-byline"><a class="author-link" href="#/u/%40elenavance">Elena Vance</a> · 8 min read</div>
           </article>
         </div>
       </section>

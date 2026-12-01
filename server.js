@@ -125,6 +125,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/posts', postRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/friends', friendsRoutes);
+app.use('/api/connections', friendsRoutes);
 app.use('/api/notifications', notificationsRoutes);
 app.use('/api/calls', callsRoutes);
 app.use('/api/search', searchRoutes);

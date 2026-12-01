@@ -39,16 +39,34 @@ async function formatPosts(rawPosts, currentUserId) {
   if (!rawPosts || rawPosts.length === 0) return [];
 
   const commentsByPost = {};
+  const authorMetaById = {};
   const likedSet = new Set();
   const bookmarkedSet = new Set();
   const ids = rawPosts.map((p) => p.id);
+  const authorIds = [...new Set(rawPosts.map((p) => p.author_id).filter(Boolean))];
+
+  for (let i = 0; i < authorIds.length; i += 200) {
+    const part = authorIds.slice(i, i + 200);
+    const marks = part.map(() => '?').join(',');
+    const authors = await db.allAsync(
+      `SELECT id, name, handle, avatar, avatar_url FROM users WHERE id IN (${marks})`,
+      part
+    );
+    (authors || []).forEach((u) => {
+      authorMetaById[u.id] = u;
+    });
+  }
 
   for (let i = 0; i < ids.length; i += 200) {
     const part = ids.slice(i, i + 200);
     const marks = part.map(() => '?').join(',');
 
     const comments = await db.allAsync(
-      `SELECT id, post_id, user_id, author_name as author, text, created_at FROM comments WHERE post_id IN (${marks}) ORDER BY created_at ASC`,
+      `SELECT c.id, c.post_id, c.user_id, COALESCE(u.name, c.author_name) as author, u.handle as handle, u.avatar as avatar, u.avatar_url as avatar_url, c.text, c.created_at
+       FROM comments c
+       LEFT JOIN users u ON c.user_id = u.id
+       WHERE c.post_id IN (${marks})
+       ORDER BY c.created_at ASC`,
       part
     );
     (comments || []).forEach((c) => {
@@ -56,6 +74,9 @@ async function formatPosts(rawPosts, currentUserId) {
         id: c.id,
         user_id: c.user_id || null,
         author: c.author,
+        handle: c.handle || null,
+        avatar: c.avatar || null,
+        avatar_url: c.avatar_url || null,
         text: c.text,
         created_at: c.created_at
       });
@@ -69,31 +90,35 @@ async function formatPosts(rawPosts, currentUserId) {
     }
   }
 
-  return rawPosts.map((post) => ({
-    id: post.id,
-    type: post.type,
-    author_id: post.author_id,
-    author: post.author_name,
-    handle: post.author_handle,
-    avatar: post.author_avatar,
-    title: post.title,
-    subtitle: post.subtitle,
-    content: post.content,
-    excerpt: post.type === 'article' && post.content.length > 160 ? post.content.substring(0, 160) + '...' : post.content,
-    fullContent: post.content,
-    theme: post.theme || 'theme-crimson',
-    category: post.category || 'General',
-    coverImage: post.cover_image,
-    readTime: post.read_time || '3 min read',
-    likes: post.likes_count || 0,
-    likedByUser: likedSet.has(post.id),
-    bookmarks: post.bookmarks_count || 0,
-    bookmarkedByUser: bookmarkedSet.has(post.id),
-    views: post.views_count || 0,
-    timestamp: timeAgo(post.created_at),
-    createdAt: post.created_at,
-    comments: commentsByPost[post.id] || []
-  }));
+  return rawPosts.map((post) => {
+    const am = post.author_id ? authorMetaById[post.author_id] : null;
+    return {
+      id: post.id,
+      type: post.type,
+      author_id: post.author_id,
+      author: (am && am.name) || post.author_name,
+      handle: (am && am.handle) || post.author_handle,
+      avatar: (am && am.avatar) || post.author_avatar,
+      author_avatar_url: (am && am.avatar_url) || null,
+      title: post.title,
+      subtitle: post.subtitle,
+      content: post.content,
+      excerpt: post.type === 'article' && post.content.length > 160 ? post.content.substring(0, 160) + '...' : post.content,
+      fullContent: post.content,
+      theme: post.theme || 'theme-crimson',
+      category: post.category || 'General',
+      coverImage: post.cover_image,
+      readTime: post.read_time || '3 min read',
+      likes: post.likes_count || 0,
+      likedByUser: likedSet.has(post.id),
+      bookmarks: post.bookmarks_count || 0,
+      bookmarkedByUser: bookmarkedSet.has(post.id),
+      views: post.views_count || 0,
+      timestamp: timeAgo(post.created_at),
+      createdAt: post.created_at,
+      comments: commentsByPost[post.id] || []
+    };
+  });
 }
 
 // Who is writing? Logged-in users always use their CURRENT name/handle/avatar from the database
@@ -244,12 +269,36 @@ router.get(['/user/:handle', '/profile/:handle'], optionalAuthMiddleware, async 
     const articles = await db.getAsync(`SELECT COUNT(*) as count FROM posts WHERE author_id = ? AND type = 'article'`, [user.id]);
     const followers = await db.getAsync(`SELECT COUNT(*) as count FROM follows WHERE following_id = ?`, [user.id]);
     const following = await db.getAsync(`SELECT COUNT(*) as count FROM follows WHERE follower_id = ?`, [user.id]);
+    const connectionsRow = await db.getAsync(
+      `SELECT COUNT(*) as count FROM friendships WHERE (requester_id = ? OR addressee_id = ?) AND status = 'accepted'`,
+      [user.id, user.id]
+    );
 
     const currentUserId = req.user ? req.user.id : null;
     let isFollowing = false;
+    let connectionStatus = currentUserId && currentUserId === user.id ? 'self' : 'none';
+    let isBlocked = false;
     if (currentUserId && currentUserId !== user.id) {
       const f = await db.getAsync(`SELECT id FROM follows WHERE follower_id = ? AND following_id = ?`, [currentUserId, user.id]);
       isFollowing = !!f;
+
+      const blk = await db.getAsync(
+        `SELECT 1 FROM blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)`,
+        [currentUserId, user.id, user.id, currentUserId]
+      );
+      if (blk) {
+        isBlocked = true;
+        connectionStatus = 'blocked';
+      } else {
+        const rel = await db.getAsync(
+          `SELECT requester_id, addressee_id, status FROM friendships WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`,
+          [currentUserId, user.id, user.id, currentUserId]
+        );
+        if (rel) {
+          if (rel.status === 'accepted') connectionStatus = 'friends';
+          else connectionStatus = rel.requester_id === currentUserId ? 'pending_outgoing' : 'pending_incoming';
+        }
+      }
     }
 
     const userRawPosts = await db.allAsync(
@@ -271,11 +320,14 @@ router.get(['/user/:handle', '/profile/:handle'], optionalAuthMiddleware, async 
         joinedAt: user.created_at,
         isMe: !!currentUserId && currentUserId === user.id,
         isFollowing,
+        isBlocked,
+        connectionStatus,
         stats: {
           thoughts: thoughts ? Number(thoughts.count) : 0,
           articles: articles ? Number(articles.count) : 0,
           followers: followers ? Number(followers.count) : 0,
-          following: following ? Number(following.count) : 0
+          following: following ? Number(following.count) : 0,
+          connections: connectionsRow ? Number(connectionsRow.count) : 0
         }
       },
       posts: userPosts
@@ -832,16 +884,27 @@ router.get('/featured-creators', optionalAuthMiddleware, async (req, res) => {
         (SELECT COUNT(*) FROM follows WHERE following_id = u.id) as followers,
         (SELECT COUNT(*) FROM posts WHERE author_id = u.id) as posts_count
       FROM users u
-      ${currentUserId ? 'WHERE u.id != ?' : ''}
+      ${currentUserId ? `WHERE u.id != ? AND NOT EXISTS (
+        SELECT 1 FROM blocks b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?)
+      )` : ''}
       ORDER BY followers DESC, posts_count DESC
       LIMIT 5
-    `, currentUserId ? [currentUserId] : []);
+    `, currentUserId ? [currentUserId, currentUserId, currentUserId] : []);
 
     const creators = await Promise.all((users || []).map(async (u) => {
       let isFollowing = false;
+      let connectionStatus = 'none';
       if (currentUserId) {
         const f = await db.getAsync(`SELECT id FROM follows WHERE follower_id = ? AND following_id = ?`, [currentUserId, u.id]);
         isFollowing = !!f;
+        const rel = await db.getAsync(
+          `SELECT requester_id, status FROM friendships WHERE (requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?)`,
+          [currentUserId, u.id, u.id, currentUserId]
+        );
+        if (rel) {
+          if (rel.status === 'accepted') connectionStatus = 'friends';
+          else connectionStatus = rel.requester_id === currentUserId ? 'pending_outgoing' : 'pending_incoming';
+        }
       }
       return {
         id: u.id,
@@ -852,7 +915,8 @@ router.get('/featured-creators', optionalAuthMiddleware, async (req, res) => {
         bio: u.bio,
         followers: Number(u.followers || 0),
         postsCount: Number(u.posts_count || 0),
-        isFollowing
+        isFollowing,
+        connectionStatus
       };
     }));
 

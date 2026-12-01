@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "node test/test_runner.js && node test/test_phase_suite.js && node test/test_messages_suite.js && node test/test_google_auth_suite.js && node test/test_phase1_persistence.js",
+    "test": "node test/test_runner.js && node test/test_phase_suite.js && node test/test_messages_suite.js && node test/test_google_auth_suite.js && node test/test_phase1_persistence.js && node test/test_social_navigation_suite.js",
+    "test:social": "node test/test_social_navigation_suite.js",
     "test:phase1": "node test/test_phase1_persistence.js",
     "test:auth": "node test/test_google_auth_suite.js",
     "test:phases": "node test/test_phase_suite.js",

@@ -56,12 +56,26 @@ function setLanguage(lang) {
   }
 }
 
+function parseUtcDateClient(utcDateStr) {
+  if (!utcDateStr) return null;
+  if (utcDateStr instanceof Date) return isNaN(utcDateStr.getTime()) ? null : utcDateStr;
+  const raw = String(utcDateStr).trim();
+  if (!raw) return null;
+  if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw)) {
+    const d = new Date(raw);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const isoLike = new Date(raw.replace(' ', 'T') + 'Z');
+  if (!isNaN(isoLike.getTime())) return isoLike;
+  const fallback = new Date(raw);
+  return isNaN(fallback.getTime()) ? null : fallback;
+}
+
 // Indian Date formatting: relative under 7 days, full date in IST (Asia/Kolkata) for older
 function formatIndianDate(utcDateStr) {
   if (!utcDateStr) return '';
-  const clean = String(utcDateStr).replace(' ', 'T') + (String(utcDateStr).includes('Z') ? '' : 'Z');
-  const d = new Date(clean);
-  if (isNaN(d.getTime())) return String(utcDateStr);
+  const d = parseUtcDateClient(utcDateStr);
+  if (!d) return String(utcDateStr);
   const now = new Date();
   const diffSec = Math.floor((now.getTime() - d.getTime()) / 1000);
   const locale = currentLang === 'hi' ? 'hi-IN' : 'en-IN';
@@ -110,9 +124,8 @@ function formatIndianDate(utcDateStr) {
 
 function formatMessageTimeIST(utcDateStr) {
   if (!utcDateStr) return '';
-  const clean = String(utcDateStr).replace(' ', 'T') + (String(utcDateStr).includes('Z') ? '' : 'Z');
-  const d = new Date(clean);
-  if (isNaN(d.getTime())) return '';
+  const d = parseUtcDateClient(utcDateStr);
+  if (!d) return '';
   try {
     return d.toLocaleTimeString('en-IN', {
       timeZone: 'Asia/Kolkata',
@@ -143,8 +156,26 @@ function safeUrl(url) {
   return '';
 }
 
-function profileLink(handle) {
-  return '#/u/' + encodeURIComponent(handle || '');
+function profileLink(target) {
+  let identifier = '';
+  if (target && typeof target === 'object') {
+    identifier = target.id || target.user_id || target.author_id || target.handle || '';
+  } else {
+    identifier = target || '';
+  }
+  return '#/u/' + encodeURIComponent(String(identifier).trim());
+}
+
+function renderAvatarBadge(user, sizePx = 28, fontSize = '0.72rem') {
+  const name = (user && (user.name || user.author)) || 'Reader';
+  const avatarUrl = user && (user.avatar_url || user.author_avatar_url);
+  const initials = (user && (user.avatar || user.author_avatar)) ||
+    name.split(/\s+/).filter(Boolean).map(n => n[0]).join('').substring(0, 2).toUpperCase() || 'RD';
+  const validUrl = avatarUrl && (/^(\/uploads\/|https?:\/\/)/i.test(String(avatarUrl)) || safeUrl(avatarUrl)) ? String(avatarUrl) : '';
+  if (validUrl) {
+    return `<img src="${esc(validUrl)}" alt="${esc(name)}" class="inline-avatar-badge" style="width:${sizePx}px; height:${sizePx}px;" />`;
+  }
+  return `<span class="inline-avatar-badge" style="width:${sizePx}px; height:${sizePx}px; font-size:${fontSize};">${esc(initials)}</span>`;
 }
 
 // Editorial Markdown Formatter
@@ -354,6 +385,22 @@ class ReadoraApp {
     this.activeSearchQuery = '';
     this.isBackendAvailable = false;
     this.route = { name: 'home' };
+    this.authHydrated = false;
+    this.authReqSeq = 0;
+    this.sessionExpiryNotified = false;
+    this.navSeq = 1;
+    this.visitedNavIds = new Set([1]);
+    this.currentNavId = 1;
+    this.scrollPositions = new Map();
+    this.currentRouteKey = null;
+    this.connectionsState = {
+      tab: 'connections',
+      connections: [],
+      incoming: [],
+      outgoing: [],
+      discovered: [],
+      query: ''
+    };
 
     // DOM Elements
     this.postsContainer = document.getElementById('posts-stream');
@@ -372,6 +419,19 @@ class ReadoraApp {
   }
 
   init() {
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+    if (!window.history.state || typeof window.history.state.readoraNavId !== 'number') {
+      try {
+        window.history.replaceState({ ...(window.history.state || {}), readoraNavId: this.currentNavId }, '');
+      } catch (e) {}
+    } else {
+      this.currentNavId = window.history.state.readoraNavId;
+      this.navSeq = Math.max(this.navSeq, this.currentNavId);
+      this.visitedNavIds.add(this.currentNavId);
+    }
+
     document.documentElement.setAttribute('lang', currentLang);
     this.initTheme();
     this.initTabFromUrl();
@@ -379,7 +439,7 @@ class ReadoraApp {
     this.updateUserUI();
     this.renderProfileDropdown();
     this.render();
-    this.handleRoute();
+    this.handleRoute({ isHistoryTraversal: false, targetScrollY: 0, skipScroll: true });
 
     // Hydrate authoritative session state immediately (handles cookie-based Google OAuth redirects & refreshes)
     this.refreshAuthState().then(() => {
@@ -393,9 +453,15 @@ class ReadoraApp {
       if (currentLang === 'hi') this.render();
     });
 
+    let scrollSaveTimer = null;
+    window.addEventListener('scroll', () => {
+      if (scrollSaveTimer) clearTimeout(scrollSaveTimer);
+      scrollSaveTimer = setTimeout(() => this.saveCurrentScrollPosition(), 60);
+    }, { passive: true });
+
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
-        this.refreshAuthState({ force: true });
+        this.refreshAuthState({ force: true, fromLifecycle: true });
         this.pollNotifications();
         this.pollMessagesBadge();
         if (this.activeChatConvId) {
@@ -404,8 +470,11 @@ class ReadoraApp {
       }
     });
 
-    window.addEventListener('pageshow', () => {
-      this.refreshAuthState({ force: true });
+    window.addEventListener('pageshow', (e) => {
+      if (e.persisted) {
+        this.onLocationNavigation(true);
+      }
+      this.refreshAuthState({ force: true, fromLifecycle: true });
     });
 
     window.addEventListener('storage', (e) => {
@@ -418,8 +487,71 @@ class ReadoraApp {
       }
     });
 
-    window.addEventListener('hashchange', () => this.handleRoute());
-    window.addEventListener('popstate', () => this.handlePopState());
+    window.addEventListener('hashchange', () => this.onLocationNavigation(false));
+    window.addEventListener('popstate', () => this.onLocationNavigation(true));
+  }
+
+  saveCurrentScrollPosition() {
+    if (this.currentNavId !== null && this.currentNavId !== undefined) {
+      const y = window.scrollY || window.pageYOffset || document.documentElement.scrollTop || 0;
+      this.scrollPositions.set(this.currentNavId, y);
+    }
+  }
+
+  onLocationNavigation(fromPopState = false) {
+    const routeKey = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (this.currentRouteKey === routeKey && fromPopState) {
+      return;
+    }
+
+    // Sync query-param filter when returning to home feed
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab') || 'all';
+    if (this.currentFilter !== tab) {
+      this.currentFilter = tab;
+      const filterBar = document.getElementById('editorial-filter-bar');
+      if (filterBar) {
+        filterBar.querySelectorAll('.filter-text-btn').forEach(b => {
+          b.classList.toggle('active', (b.dataset.filter || '').toLowerCase() === tab.toLowerCase());
+        });
+      }
+      this.render();
+    }
+
+    const stateNavId = window.history.state && typeof window.history.state.readoraNavId === 'number'
+      ? window.history.state.readoraNavId
+      : null;
+
+    if (stateNavId !== null && this.visitedNavIds.has(stateNavId)) {
+      if (stateNavId !== this.currentNavId) {
+        this.saveCurrentScrollPosition();
+        this.currentNavId = stateNavId;
+      }
+      const savedY = this.scrollPositions.get(stateNavId) || 0;
+      this.currentRouteKey = routeKey;
+      this.handleRoute({ isHistoryTraversal: true, targetScrollY: savedY });
+      return;
+    }
+
+    // New forward navigation (or new hash entry)
+    this.saveCurrentScrollPosition();
+    const newNavId = ++this.navSeq;
+    this.visitedNavIds.add(newNavId);
+    this.currentNavId = newNavId;
+    try {
+      window.history.replaceState({ ...(window.history.state || {}), readoraNavId: newNavId }, '');
+    } catch (e) {}
+    this.currentRouteKey = routeKey;
+    this.handleRoute({ isHistoryTraversal: false, targetScrollY: 0 });
+  }
+
+  applyNavigationScroll(navCtx = {}) {
+    if (navCtx.skipScroll) return;
+    const targetY = navCtx.isHistoryTraversal ? Math.max(0, Number(navCtx.targetScrollY || 0)) : 0;
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: targetY, left: 0, behavior: 'auto' });
+      this.saveCurrentScrollPosition();
+    });
   }
 
   initTabFromUrl() {
@@ -437,33 +569,32 @@ class ReadoraApp {
   }
 
   handlePopState() {
-    const params = new URLSearchParams(window.location.search);
-    const tab = params.get('tab') || 'all';
-    this.currentFilter = tab;
-    const filterBar = document.getElementById('editorial-filter-bar');
-    if (filterBar) {
-      filterBar.querySelectorAll('.filter-text-btn').forEach(b => {
-        b.classList.toggle('active', (b.dataset.filter || '').toLowerCase() === tab.toLowerCase());
-      });
-    }
-    this.render();
+    this.onLocationNavigation(true);
   }
 
   setTabFilter(tab) {
+    this.saveCurrentScrollPosition();
     this.currentFilter = tab;
     const url = new URL(window.location);
+    url.hash = '#/';
     if (tab === 'all') {
       url.searchParams.delete('tab');
     } else {
       url.searchParams.set('tab', tab);
     }
-    window.history.pushState({}, '', url);
+    const newNavId = ++this.navSeq;
+    this.visitedNavIds.add(newNavId);
+    this.currentNavId = newNavId;
+    window.history.pushState({ readoraNavId: newNavId }, '', url);
+    this.currentRouteKey = `${url.pathname}${url.search}${url.hash}`;
+
     const filterBar = document.getElementById('editorial-filter-bar');
     if (filterBar) {
       filterBar.querySelectorAll('.filter-text-btn').forEach(b => {
         b.classList.toggle('active', (b.dataset.filter || '').toLowerCase() === tab.toLowerCase());
       });
     }
+    this.handleRoute({ isHistoryTraversal: false, targetScrollY: 0, skipScroll: true });
     this.render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -516,6 +647,7 @@ class ReadoraApp {
       return this.authPromise;
     }
 
+    const reqSeq = ++this.authReqSeq;
     const run = async () => {
       try {
         const meRes = await fetch(`${this.apiBase}/api/auth/me`, {
@@ -524,6 +656,8 @@ class ReadoraApp {
           cache: 'no-store'
         });
 
+        if (reqSeq !== this.authReqSeq) return this.currentUser;
+
         if (meRes.ok) {
           const meData = await meRes.json();
           if (meData.success && meData.user) {
@@ -531,18 +665,26 @@ class ReadoraApp {
               window.location.href = '/onboarding';
               return meData.user;
             }
+            // If cookie auth succeeded, discard any stale localStorage Bearer token
+            if (meData.authType === 'cookie' && this.token) {
+              this.token = null;
+              localStorage.removeItem('readora_token');
+            }
             const prevUserId = this.currentUser ? this.currentUser.id : null;
             const prevHandle = this.currentUser ? this.currentUser.handle : null;
+            const firstHydration = !this.authHydrated;
+            this.authHydrated = true;
+            this.sessionExpiryNotified = false;
             this.currentUser = meData.user;
             localStorage.setItem('readora_current_user', JSON.stringify(meData.user));
             this.updateUserUI();
             this.renderProfileDropdown();
 
-            if (prevUserId !== meData.user.id || prevHandle !== meData.user.handle) {
+            if (firstHydration || prevUserId !== meData.user.id || prevHandle !== meData.user.handle) {
               this.syncPostsWithBackend();
               this.fetchFeaturedWriters();
               this.render();
-              this.handleRoute();
+              this.handleRoute({ skipScroll: true });
               this.initNotifications();
               this.initMessagesBadge();
             }
@@ -550,6 +692,7 @@ class ReadoraApp {
           }
         } else if (meRes.status === 401) {
           const hadUser = Boolean(this.token || this.currentUser);
+          this.authHydrated = true;
           this.token = null;
           this.currentUser = null;
           localStorage.removeItem('readora_token');
@@ -557,20 +700,30 @@ class ReadoraApp {
           this.updateUserUI();
           this.renderProfileDropdown();
           if (hadUser) {
+            if (!this.sessionExpiryNotified) {
+              this.sessionExpiryNotified = true;
+              this.showToast('Your session has expired. Please log in again.');
+            }
             this.syncPostsWithBackend();
             this.fetchFeaturedWriters();
             this.render();
-            this.handleRoute();
+            this.handleRoute({ skipScroll: true });
           }
         }
-      } catch (e) {}
+      } catch (e) {
+        // Ignore transient network errors or aborted fetches during navigation without logging user out
+      }
+      this.authHydrated = true;
       return this.currentUser;
     };
 
-    this.authPromise = run().finally(() => {
-      this.authPromise = null;
+    const p = run().finally(() => {
+      if (this.authPromise === p) {
+        this.authPromise = null;
+      }
     });
-    return this.authPromise;
+    this.authPromise = p;
+    return p;
   }
 
   async syncPostsWithBackend() {
@@ -654,7 +807,7 @@ class ReadoraApp {
     if (!dropdown) return;
 
     if (this.currentUser) {
-      const profileHref = profileLink(this.currentUser.handle || this.currentUser.name || '');
+      const profileHref = profileLink(this.currentUser.id || this.currentUser.handle || this.currentUser.name || '');
       dropdown.innerHTML = `
         <div class="profile-dropdown-header">
           <div class="profile-dropdown-name">${esc(this.currentUser.name || 'READORA Member')}</div>
@@ -663,6 +816,9 @@ class ReadoraApp {
         </div>
         <a href="${esc(profileHref)}" class="profile-dropdown-item" id="btn-dropdown-view-profile" role="menuitem">
           <span>View Profile</span>
+        </a>
+        <a href="#/connections" class="profile-dropdown-item" id="btn-dropdown-connections" role="menuitem">
+          <span>Connections &amp; Requests</span>
         </a>
         <a href="#/settings" class="profile-dropdown-item" id="btn-dropdown-settings" role="menuitem">
           <span>Settings</span>
@@ -674,6 +830,8 @@ class ReadoraApp {
 
       const viewProf = document.getElementById('btn-dropdown-view-profile');
       if (viewProf) viewProf.addEventListener('click', () => this.setProfileDropdownOpen(false));
+      const connLink = document.getElementById('btn-dropdown-connections');
+      if (connLink) connLink.addEventListener('click', () => this.setProfileDropdownOpen(false));
       const settingsLink = document.getElementById('btn-dropdown-settings');
       if (settingsLink) settingsLink.addEventListener('click', () => this.setProfileDropdownOpen(false));
       const logoutBtn = document.getElementById('btn-dropdown-logout');
@@ -806,32 +964,34 @@ class ReadoraApp {
       mobWriteBtn.addEventListener('click', () => this.openWriteModal());
     }
 
-    // Close modals on click
-    document.querySelectorAll('.modal-close-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (this.readerModal) this.readerModal.classList.remove('active');
-        if (this.writeModal) this.writeModal.classList.remove('active');
-        const notifModal = document.getElementById('notifications-modal');
-        if (notifModal) notifModal.classList.remove('active');
-        const callModal = document.getElementById('call-modal');
-        if (callModal) callModal.classList.remove('active');
-        const curHash = window.location.hash || '';
-        if (/^#\/?(write|notifications|article|essay|post)/i.test(curHash)) {
+    // Close modals cleanly (using history.back() when modal pushed a hash entry so Back/Forward stays natural)
+    const closeActiveModals = () => {
+      if (this.readerModal) this.readerModal.classList.remove('active');
+      if (this.writeModal) this.writeModal.classList.remove('active');
+      const notifModal = document.getElementById('notifications-modal');
+      if (notifModal) notifModal.classList.remove('active');
+      const callModal = document.getElementById('call-modal');
+      if (callModal) callModal.classList.remove('active');
+      const curHash = window.location.hash || '';
+      if (/^#\/?(write|notifications|article|essay|post)/i.test(curHash)) {
+        if (this.visitedNavIds && this.visitedNavIds.size > 1 && window.history.length > 1) {
+          window.history.back();
+        } else {
           window.location.hash = '#/';
         }
-      });
+      }
+    };
+
+    document.querySelectorAll('.modal-close-btn').forEach(btn => {
+      btn.addEventListener('click', closeActiveModals);
     });
 
     // Close modals on escape key
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
-        const anyModal = document.querySelector('.modal-scrim.active');
+        const anyModal = document.querySelector('.modal-scrim.active, .reader-modal-canvas.active');
         if (anyModal) {
-          document.querySelectorAll('.modal-scrim.active').forEach(m => m.classList.remove('active'));
-          const curHash = window.location.hash || '';
-          if (/^#\/?(write|notifications|article|essay|post)/i.test(curHash)) {
-            window.location.hash = '#/';
-          }
+          closeActiveModals();
         }
       }
     });
@@ -868,8 +1028,12 @@ class ReadoraApp {
     const notifModal = document.getElementById('notifications-modal');
     if (notifBtn && notifModal) {
       notifBtn.addEventListener('click', () => {
-        notifModal.classList.add('active');
-        this.loadNotifications();
+        if (window.location.hash !== '#/notifications') {
+          window.location.hash = '#/notifications';
+        } else {
+          notifModal.classList.add('active');
+          this.loadNotifications();
+        }
       });
     }
 
@@ -1009,16 +1173,18 @@ class ReadoraApp {
       });
     }
 
-    // Mobile bottom bar Profile button -> navigate to user's profile or open login
+    // Mobile bottom bar Profile button -> navigate via hash so Back navigation stays intact
     const mobProfileBtn = document.getElementById('mob-nav-profile');
     if (mobProfileBtn) {
       mobProfileBtn.addEventListener('click', async (e) => {
         e.preventDefault();
-        await this.refreshAuthState({ force: !this.currentUser });
-        if (this.currentUser && this.currentUser.handle) {
-          window.location.hash = profileLink(this.currentUser.handle);
+        if (!this.currentUser) {
+          await this.refreshAuthState({ force: false });
+        }
+        if (this.currentUser) {
+          window.location.hash = profileLink(this.currentUser.id || this.currentUser.handle);
         } else {
-          window.location.href = 'login.html';
+          window.location.hash = '#/profile';
         }
       });
     }
@@ -1032,85 +1198,106 @@ class ReadoraApp {
     setTimeout(() => this.toast.classList.remove('visible'), 2800);
   }
 
-  handleRoute() {
+  handleRoute(navCtx = {}) {
     const rawHash = window.location.hash || '';
     const hash = rawHash.replace(/\/$/, '');
     const m = /^#\/(u|profile)\/(.+)$/.exec(hash) || /^#(u|profile)\/(.+)$/.exec(hash);
     const artM = /^#\/(article|post|essay)\/(.+)$/.exec(hash) || /^#(article|post|essay)\/(.+)$/.exec(hash);
     const msgM = /^#\/(messages|message)(?:\/(.+))?$/.exec(hash) || /^#(messages|message)(?:\/(.+))?$/.exec(hash);
+    const connM = /^#\/?(connections|requests)(?:\/(.+))?$/.exec(hash);
 
-    // Hide all full views
-    ['feed-view', 'explore-view', 'saved-view', 'dashboard-view', 'settings-view', 'profile-view', 'messages-view'].forEach(id => {
+    // Preserve feed underlying view only for modal routes (article/write/notifications)
+    const isModalOverlayRoute = Boolean(artM || hash === '#/write' || hash === '#write' || hash === '#/notifications' || hash === '#notifications');
+    const prevBaseViewId = this.lastBaseViewId || 'feed-view';
+
+    ['feed-view', 'explore-view', 'saved-view', 'dashboard-view', 'settings-view', 'profile-view', 'messages-view', 'connections-view'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.style.display = 'none';
     });
 
-    // Close reader & write & notif modals if not navigating to them
     if (!artM && this.readerModal) this.readerModal.classList.remove('active');
     if (hash !== '#/write' && hash !== '#write' && this.writeModal) this.writeModal.classList.remove('active');
     const notifModal = document.getElementById('notifications-modal');
     if (hash !== '#/notifications' && hash !== '#notifications' && notifModal) notifModal.classList.remove('active');
 
-    // Stop active conversation polling if not inside an active conversation
     if (!msgM || !msgM[2]) {
       this.stopActiveChatPolling();
     }
 
     if (artM) {
       const postId = decodeURIComponent(artM[2]);
-      this.openFullArticle(postId);
-      const feed = document.getElementById('feed-view');
-      if (feed) feed.style.display = 'block';
+      const baseEl = document.getElementById(prevBaseViewId) || document.getElementById('feed-view');
+      if (baseEl) baseEl.style.display = 'block';
+      this.openFullArticle(postId, { pushHash: false });
     } else if (hash === '#/profile' || hash === '#profile') {
-      if (this.currentUser && this.currentUser.handle) {
-        this.renderProfileView(this.currentUser.handle);
+      this.lastBaseViewId = 'profile-view';
+      if (this.currentUser) {
+        this.renderProfileView(this.currentUser.id || this.currentUser.handle, navCtx);
       } else {
         const profView = document.getElementById('profile-view');
         if (profView) {
           profView.style.display = 'block';
-          profView.innerHTML = `
+          profView.innerHTML = this.authHydrated ? `
             <div class="editorial-empty-state" style="padding: 3rem 1rem;">
               <h3 class="empty-state-title">Profile</h3>
               <p class="empty-state-text">Sign in to view your READORA profile and published essays.</p>
               <a href="login.html" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Login to READORA →</a>
             </div>
-          `;
+          ` : `<p style="color:var(--ink-muted); padding:2rem 0;">Loading profile...</p>`;
         }
+        this.applyNavigationScroll(navCtx);
       }
     } else if (m) {
-      const handle = decodeURIComponent(m[2]);
-      this.renderProfileView(handle);
+      this.lastBaseViewId = 'profile-view';
+      const identifier = decodeURIComponent(m[2]);
+      this.renderProfileView(identifier, navCtx);
+    } else if (connM) {
+      this.lastBaseViewId = 'connections-view';
+      const connTab = connM[2] ? decodeURIComponent(connM[2]) : (connM[1] === 'requests' ? 'received' : this.connectionsState.tab || 'connections');
+      const connView = document.getElementById('connections-view');
+      if (connView) connView.style.display = 'block';
+      this.renderConnectionsView(connTab, navCtx);
     } else if (msgM) {
+      this.lastBaseViewId = 'messages-view';
       const convId = msgM[2] ? decodeURIComponent(msgM[2]) : null;
       const msgView = document.getElementById('messages-view');
       if (msgView) msgView.style.display = 'block';
-      this.renderMessagesView(convId);
+      this.renderMessagesView(convId, navCtx);
     } else if (hash === '#/explore' || hash === '#explore') {
+      this.lastBaseViewId = 'explore-view';
       const exp = document.getElementById('explore-view');
       if (exp) exp.style.display = 'block';
       this.renderExplore();
+      this.applyNavigationScroll(navCtx);
     } else if (hash === '#/saved' || hash === '#saved') {
+      this.lastBaseViewId = 'saved-view';
       const saved = document.getElementById('saved-view');
       if (saved) saved.style.display = 'block';
-      this.renderSaved();
+      this.renderSaved(navCtx);
     } else if (hash === '#/settings' || hash === '#settings') {
+      this.lastBaseViewId = 'settings-view';
       const sett = document.getElementById('settings-view');
       if (sett) sett.style.display = 'block';
       this.renderSettings();
+      this.applyNavigationScroll(navCtx);
     } else if (hash === '#/notifications' || hash === '#notifications') {
-      const feed = document.getElementById('feed-view');
-      if (feed) feed.style.display = 'block';
+      const baseEl = document.getElementById(prevBaseViewId) || document.getElementById('feed-view');
+      if (baseEl) baseEl.style.display = 'block';
       if (notifModal) {
         notifModal.classList.add('active');
         this.loadNotifications();
       }
     } else if (hash === '#/write' || hash === '#write') {
-      const feed = document.getElementById('feed-view');
-      if (feed) feed.style.display = 'block';
+      const baseEl = document.getElementById(prevBaseViewId) || document.getElementById('feed-view');
+      if (baseEl) baseEl.style.display = 'block';
       this.openWriteModal();
     } else {
+      this.lastBaseViewId = 'feed-view';
       const feed = document.getElementById('feed-view');
       if (feed) feed.style.display = 'block';
+      if (!isModalOverlayRoute) {
+        this.applyNavigationScroll(navCtx);
+      }
     }
 
     this.updateNavActive(hash);
@@ -1119,6 +1306,7 @@ class ReadoraApp {
   updateNavActive(hash) {
     const home = document.getElementById('nav-home-btn');
     const explore = document.getElementById('nav-explore-btn');
+    const connections = document.getElementById('nav-connections-btn');
     const saved = document.getElementById('nav-saved-btn');
     const settings = document.getElementById('nav-settings-btn');
     const messages = document.getElementById('nav-messages-btn');
@@ -1126,6 +1314,7 @@ class ReadoraApp {
 
     if (home) home.classList.toggle('active', !hash || hash === '#/' || hash === '#' || hash === '#home' || hash === '#/write' || hash === '#/notifications');
     if (explore) explore.classList.toggle('active', hash === '#/explore' || hash === '#explore');
+    if (connections) connections.classList.toggle('active', /^#\/?(connections|requests)/.test(hash));
     if (saved) saved.classList.toggle('active', hash === '#/saved' || hash === '#saved');
     if (settings) settings.classList.toggle('active', hash === '#/settings' || hash === '#settings');
     if (messages) messages.classList.toggle('active', /^#\/?(messages|message)/.test(hash));
@@ -1183,7 +1372,10 @@ class ReadoraApp {
         ${coverHtml}
         <div class="lead-author-meta">
           <div class="lead-meta-line">
-            <a class="author-link" href="${profileLink(lead.handle)}"><strong>${esc(lead.author)}</strong></a>
+            <a class="author-avatar-link author-link" href="${profileLink({ id: lead.author_id, handle: lead.handle })}">
+              ${renderAvatarBadge({ name: lead.author, avatar: lead.avatar, avatar_url: lead.author_avatar_url }, 24, '0.68rem')}
+              <strong class="author-link-name">${esc(lead.author)}</strong>
+            </a>
             <span class="essay-meta-dot">·</span>
             <span class="essay-date tabular-nums">${esc(formattedDate || 'Recently')}</span>
             <span class="essay-meta-dot">·</span>
@@ -1239,7 +1431,10 @@ class ReadoraApp {
           <h3 class="essay-card-title" onclick="window.readoraApp.openFullArticle('${esc(post.id)}')">${esc(displayTitle)}</h3>
           <p class="essay-card-deck">${esc(post.subtitle || post.excerpt || post.content)}</p>
           <div class="essay-card-meta">
-            <a class="author-link" href="${profileLink(post.handle)}">${esc(post.author)}</a>
+            <a class="author-avatar-link author-link" href="${profileLink({ id: post.author_id, handle: post.handle })}">
+              ${renderAvatarBadge({ name: post.author, avatar: post.avatar, avatar_url: post.author_avatar_url }, 22, '0.62rem')}
+              <span class="author-link-name">${esc(post.author)}</span>
+            </a>
             <span class="essay-meta-dot">·</span>
             <span class="essay-date tabular-nums">${esc(formattedDate || 'Recently')}</span>
             <span class="essay-meta-dot">·</span>
@@ -1287,7 +1482,10 @@ class ReadoraApp {
           <div class="trending-essay-content">
             <h4 class="trending-essay-title">${esc(post.title)}</h4>
             <div class="trending-essay-excerpt">${esc(post.subtitle || post.excerpt)}</div>
-            <div class="trending-essay-byline">${esc(post.author)} · <span class="tabular-nums">${esc(post.readTime || '7 min read')}</span></div>
+            <div class="trending-essay-byline">
+              <a class="author-link" href="${profileLink({ id: post.author_id, handle: post.handle })}" onclick="event.stopPropagation();">${esc(post.author)}</a>
+              · <span class="tabular-nums">${esc(post.readTime || '7 min read')}</span>
+            </div>
           </div>
         </div>
       `;
@@ -1324,17 +1522,37 @@ class ReadoraApp {
 
     this.writersContainer.innerHTML = this.writers.map((w, idx) => {
       const followersLabel = w.readers || `${formatIndianNumber(Number(w.followers || 0))} ${Number(w.followers || 0) === 1 ? 'reader' : 'readers'}`;
+      const connStatus = w.connectionStatus || (w.isFollowing ? 'friends' : 'none');
+      let btnText = t('follow', 'Follow');
+      let btnClass = 'btn-follow-text';
+      let ariaLabel = `Follow ${w.name}`;
+      if (connStatus === 'pending_outgoing') {
+        btnText = 'Requested';
+        btnClass = 'btn-follow-text following';
+        ariaLabel = `Requested connection with ${w.name}. Click to cancel request.`;
+      } else if (connStatus === 'pending_incoming') {
+        btnText = 'Accept';
+        ariaLabel = `Accept connection request from ${w.name}`;
+      } else if (connStatus === 'friends') {
+        btnText = 'Connected ✓';
+        btnClass = 'btn-follow-text following';
+        ariaLabel = `Connected with ${w.name}`;
+      }
+
       return `
       <div class="writer-entry-row">
         <div class="writer-details">
-          <a class="writer-name" href="${profileLink(w.handle)}">${esc(w.name)}</a>
+          <a class="author-avatar-link writer-name" href="${profileLink({ id: w.id, handle: w.handle })}">
+            ${renderAvatarBadge(w, 26, '0.7rem')}
+            <span class="author-link-name">${esc(w.name)}</span>
+          </a>
           <div class="writer-handle-meta">${esc(w.handle)} · <span class="tabular-nums">${esc(followersLabel)}</span></div>
         </div>
-        <button type="button" class="btn-follow-text ${w.isFollowing ? 'following' : ''}" 
+        <button type="button" class="${btnClass}" 
                 aria-live="polite"
-                aria-label="${w.isFollowing ? 'Following ' + esc(w.name) + '. Click to unfollow.' : 'Follow ' + esc(w.name)}"
+                aria-label="${esc(ariaLabel)}"
                 onclick="window.readoraApp.toggleFollowWriter(${idx})">
-          ${w.isFollowing ? esc(t('following', 'Following')) : esc(t('follow', 'Follow'))}
+          ${esc(btnText)}
         </button>
       </div>
       `;
@@ -1346,40 +1564,45 @@ class ReadoraApp {
     if (!writer) return;
 
     if (!this.currentUser) {
-      this.showToast('Please sign in to follow authors.');
+      this.showToast('Please sign in to connect with writers.');
       return;
     }
 
-    const wasFollowing = writer.isFollowing;
     const targetUserId = writer.id;
     if (!targetUserId) return;
-    const method = wasFollowing ? 'DELETE' : 'POST';
+    const status = writer.connectionStatus || 'none';
 
-    // Optimistic UI update
-    writer.isFollowing = !wasFollowing;
-    this.renderWriters();
+    if (status === 'friends') {
+      window.location.hash = profileLink({ id: targetUserId, handle: writer.handle });
+      return;
+    }
 
     try {
-      const res = await fetch(`${this.apiBase}/api/users/${encodeURIComponent(targetUserId)}/follow`, {
-        method,
+      let endpoint = `${this.apiBase}/api/friends/request`;
+      let payload = { targetUserId };
+      if (status === 'pending_outgoing') {
+        endpoint = `${this.apiBase}/api/friends/cancel`;
+      } else if (status === 'pending_incoming') {
+        endpoint = `${this.apiBase}/api/friends/accept`;
+        payload = { requesterId: targetUserId };
+      }
+
+      const res = await fetch(endpoint, {
+        method: 'POST',
         headers: this.authHeaders(),
-        credentials: 'include'
+        credentials: 'include',
+        body: JSON.stringify(payload)
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        writer.isFollowing = data.isFollowing;
-        if (typeof data.followersCount === 'number') {
-          writer.followers = data.followersCount;
-          writer.readers = `${formatIndianNumber(data.followersCount)} ${data.followersCount === 1 ? 'reader' : 'readers'}`;
-        }
-        this.showToast(data.message || (data.isFollowing ? `Now following ${writer.name}` : `Unfollowed ${writer.name}`));
+        writer.connectionStatus = data.status || 'none';
+        writer.isFollowing = writer.connectionStatus === 'friends';
+        this.showToast(data.message || 'Connection updated.');
       } else {
-        writer.isFollowing = wasFollowing;
-        this.showToast(data.message || 'Follow action failed.');
+        this.showToast(data.message || 'Action failed.');
       }
     } catch (e) {
-      writer.isFollowing = wasFollowing;
-      this.showToast('Network error during follow action.');
+      this.showToast('Network error while updating connection.');
     }
     this.renderWriters();
   }
@@ -1558,10 +1781,17 @@ class ReadoraApp {
         (post.author_id && post.author_id === this.currentUser.id)
       );
       const formattedTime = formatIndianDate(c.created_at) || 'Recently';
+      const commentTarget = c.user_id || c.handle;
+      const authorMarkup = commentTarget
+        ? `<a class="author-avatar-link reader-comment-author author-link" href="${profileLink({ id: c.user_id, handle: c.handle })}">
+             ${renderAvatarBadge({ name: c.author || c.name || 'Reader', avatar: c.avatar, avatar_url: c.avatar_url }, 22, '0.62rem')}
+             <span class="author-link-name">${esc(c.author || c.name || 'Reader')}</span>
+           </a>`
+        : `<span class="reader-comment-author">${esc(c.author || c.name || 'Reader')}</span>`;
       return `
         <div class="reader-comment-entry" data-comment-id="${esc(c.id)}">
           <div class="reader-comment-author-row">
-            <span class="reader-comment-author">${esc(c.author || c.name || 'Reader')}</span>
+            ${authorMarkup}
             <div style="display:flex; align-items:center; gap:0.65rem;">
               <span class="essay-date tabular-nums">${esc(formattedTime)}</span>
               ${canDelete ? `<button type="button" class="btn-icon-quiet btn-delete-comment" style="font-size:0.75rem; color:var(--accent); padding:0.15rem 0.4rem;" onclick="window.readoraApp.deleteComment('${esc(post.id)}', '${esc(c.id)}')">Delete</button>` : ''}
@@ -1598,7 +1828,13 @@ class ReadoraApp {
     `;
   }
 
-  async openFullArticle(postId) {
+  async openFullArticle(postId, options = { pushHash: true }) {
+    const targetHash = `#/article/${encodeURIComponent(postId)}`;
+    if (options.pushHash !== false && window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+      return;
+    }
+
     let post = this.posts.find(p => String(p.id) === String(postId));
     try {
       const res = await fetch(`${this.apiBase}/api/posts/single/${encodeURIComponent(postId)}`, {
@@ -1636,7 +1872,10 @@ class ReadoraApp {
 
         <div class="reader-byline-bar">
           <div>
-            By <a class="reader-byline-author author-link" href="${profileLink(post.handle)}">${esc(post.author)}</a>
+            By <a class="author-avatar-link reader-byline-author author-link" href="${profileLink({ id: post.author_id, handle: post.handle })}">
+              ${renderAvatarBadge({ name: post.author, avatar: post.avatar, avatar_url: post.author_avatar_url }, 22, '0.62rem')}
+              <span class="author-link-name">${esc(post.author)}</span>
+            </a>
             <span class="essay-meta-dot">·</span>
             <span class="tabular-nums">${esc(formattedDate)}</span>
           </div>
@@ -1723,10 +1962,16 @@ class ReadoraApp {
       const data = await res.json();
 
       if (res.ok && data.success && data.comment) {
+        const enrichedComment = {
+          ...data.comment,
+          handle: data.comment.handle || (this.currentUser ? this.currentUser.handle : null),
+          avatar: data.comment.avatar || (this.currentUser ? this.currentUser.avatar : null),
+          avatar_url: data.comment.avatar_url || (this.currentUser ? this.currentUser.avatar_url : null)
+        };
         const post = this.posts.find(p => String(p.id) === String(postId));
         if (post) {
           if (!Array.isArray(post.comments)) post.comments = [];
-          post.comments.push(data.comment);
+          post.comments.push(enrichedComment);
           const stream = document.getElementById('reader-comments-stream');
           if (stream) stream.innerHTML = this.renderReaderCommentsList(post);
         }
@@ -2090,7 +2335,7 @@ class ReadoraApp {
     grid.innerHTML = this.posts.map(p => this.renderPostCard(p)).join('');
   }
 
-  async renderSaved() {
+  async renderSaved(navCtx = {}) {
     const savedView = document.getElementById('saved-view');
     if (!savedView) return;
 
@@ -2102,6 +2347,7 @@ class ReadoraApp {
           <a href="login.html" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Login to READORA →</a>
         </div>
       `;
+      this.applyNavigationScroll(navCtx);
       return;
     }
 
@@ -2131,45 +2377,108 @@ class ReadoraApp {
           : `<div class="editorial-empty-state"><p class="empty-state-text">Your reading list is currently empty. Bookmark essays from the feed to save them here.</p></div>`}
       </div>
     `;
+    this.applyNavigationScroll(navCtx);
   }
 
-  async renderProfileView(handle) {
+  async renderProfileView(identifier, navCtx = {}) {
     const profView = document.getElementById('profile-view');
     if (!profView) return;
     profView.style.display = 'block';
 
-    const cleanHandle = handle.startsWith('@') ? handle : '@' + handle;
+    const rawId = String(identifier || '').trim();
+    if (!rawId) return;
+
+    // Immediately reset new profile scroll to top so switching profiles never inherits old offset
+    if (!navCtx.isHistoryTraversal && !navCtx.skipScroll) {
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    }
+
+    profView.innerHTML = `<div style="padding:2rem 0; color:var(--ink-muted); font-size:0.9rem;">Loading profile...</div>`;
+    this.activeProfileIdentifier = rawId;
+
     let profileData = null;
-    let authorEssays = this.posts.filter(p => p.handle && p.handle.toLowerCase() === cleanHandle.toLowerCase());
+    let authorEssays = this.posts.filter(p =>
+      (p.author_id && String(p.author_id) === rawId) ||
+      (p.handle && p.handle.toLowerCase() === (rawId.startsWith('@') ? rawId : '@' + rawId).toLowerCase())
+    );
 
     try {
-      const res = await fetch(`${this.apiBase}/api/posts/profile/${encodeURIComponent(cleanHandle)}`, {
-        headers: this.authHeaders()
+      const res = await fetch(`${this.apiBase}/api/posts/profile/${encodeURIComponent(rawId)}`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
       });
       if (res.ok) {
         const d = await res.json();
         if (d.success && d.profile) {
           profileData = d.profile;
-          if (Array.isArray(d.posts) && d.posts.length > 0) {
+          if (Array.isArray(d.posts)) {
             authorEssays = d.posts;
           }
         }
+      } else if (res.status === 404 && authorEssays.length === 0) {
+        if (this.activeProfileIdentifier !== rawId) return;
+        profView.innerHTML = `
+          <div class="editorial-empty-state" style="padding: 3rem 1rem;">
+            <h3 class="empty-state-title">Profile Not Found</h3>
+            <p class="empty-state-text">This account may have been removed or the username does not exist.</p>
+            <a href="#/" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Return to Essays →</a>
+          </div>
+        `;
+        this.applyNavigationScroll(navCtx);
+        return;
       }
     } catch (e) {}
 
-    const name = profileData ? profileData.name : (authorEssays.length > 0 ? authorEssays[0].author : cleanHandle);
+    if (this.activeProfileIdentifier !== rawId) return;
+
+    const displayHandle = profileData ? profileData.handle : (authorEssays.length > 0 && authorEssays[0].handle ? authorEssays[0].handle : (rawId.startsWith('@') ? rawId : `@${rawId}`));
+    const name = profileData ? profileData.name : (authorEssays.length > 0 ? authorEssays[0].author : displayHandle);
     const bio = (profileData && profileData.bio) ? profileData.bio : 'Writer and essayist contributing to long-form critical inquiry on Readora.';
     const website = (profileData && profileData.website && safeUrl(profileData.website)) ? profileData.website : '';
     const initials = (name || 'CR').split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
     const avatarUrl = profileData && profileData.avatar_url ? profileData.avatar_url : null;
-    const isMe = profileData ? profileData.isMe : (this.currentUser && this.currentUser.handle && this.currentUser.handle.toLowerCase() === cleanHandle.toLowerCase());
-    const isFollowing = profileData ? profileData.isFollowing : false;
+    const isMe = profileData ? profileData.isMe : (this.currentUser && (String(this.currentUser.id) === rawId || (this.currentUser.handle && this.currentUser.handle.toLowerCase() === displayHandle.toLowerCase())));
     const followers = profileData && profileData.stats ? profileData.stats.followers : 0;
+    const connectionsCount = profileData && profileData.stats && typeof profileData.stats.connections === 'number' ? profileData.stats.connections : 0;
     const authorId = profileData ? profileData.id : null;
+    const connStatus = profileData && profileData.connectionStatus ? profileData.connectionStatus : 'none';
+    this.currentFriendStatus = connStatus;
 
     const avatarHtml = avatarUrl
       ? `<img src="${esc(avatarUrl)}" alt="Profile photo of ${esc(name)}" style="width:80px; height:80px; border-radius:var(--radius-sm); object-fit:cover; border:1px solid var(--rule);" />`
       : `<div class="user-monogram" style="width:80px; height:80px; font-size:1.6rem; border-radius:var(--radius-sm); border:1px solid var(--rule); display:flex; align-items:center; justify-content:center; background:var(--bg-paper-subtle); color:var(--accent); font-family:var(--font-serif);">${esc(initials)}</div>`;
+
+    let actionButtonsHtml = '';
+    if (!isMe && authorId) {
+      if (!this.currentUser) {
+        actionButtonsHtml = `
+          <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center;">
+            <a href="login.html" class="btn-follow-text" style="text-decoration:none;">Sign in to Follow</a>
+          </div>
+        `;
+      } else if (connStatus === 'blocked') {
+        actionButtonsHtml = `
+          <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center;">
+            <span style="font-size:0.85rem; color:var(--ink-muted);">Interactions unavailable due to privacy settings.</span>
+            <button type="button" class="btn-icon-quiet" style="font-size:0.8rem; padding:0.4rem 0.7rem; border:1px solid var(--rule);"
+                    onclick="window.readoraApp.unblockUser('${esc(authorId)}').then(() => window.readoraApp.renderProfileView('${esc(authorId)}', { skipScroll: true }))">
+              Unblock
+            </button>
+          </div>
+        `;
+      } else {
+        actionButtonsHtml = `
+          <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center;" id="profile-connection-actions">
+            ${this.renderProfileConnectionControls(authorId, name, connStatus)}
+            <button type="button" class="btn-icon-quiet" style="font-size:0.8rem; color:var(--ink-muted); padding:0.4rem 0.6rem;"
+                    title="Block this user" onclick="window.readoraApp.blockUserFromProfile('${esc(authorId)}')">
+              Block
+            </button>
+          </div>
+        `;
+      }
+    }
 
     profView.innerHTML = `
       <div style="padding-bottom:1.5rem; margin-bottom:2rem; border-bottom:1px solid var(--rule);">
@@ -2180,7 +2489,8 @@ class ReadoraApp {
               ${esc(name)}
             </h2>
             <div style="font-size:0.85rem; color:var(--ink-muted); margin-bottom:0.6rem;">
-              <span>${esc(cleanHandle)}</span> · 
+              <span>${esc(displayHandle)}</span> · 
+              <span class="tabular-nums">${formatIndianNumber(connectionsCount)} connections</span> · 
               <span class="tabular-nums">${formatIndianNumber(followers)} followers</span> · 
               <span class="tabular-nums">${formatIndianNumber(authorEssays.length)} essays</span>
             </div>
@@ -2193,38 +2503,16 @@ class ReadoraApp {
               </p>
             ` : ''}
             ${isMe ? `
-              <div style="margin-bottom:0.75rem;">
+              <div style="display:flex; gap:0.65rem; flex-wrap:wrap; margin-bottom:0.75rem;">
                 <a href="#/settings" class="btn-icon-quiet" style="display:inline-block; text-decoration:none; font-size:0.85rem; padding:0.42rem 0.9rem; border:1px solid var(--rule);">
                   Edit Profile
                 </a>
+                <a href="#/connections" class="btn-icon-quiet" style="display:inline-block; text-decoration:none; font-size:0.85rem; padding:0.42rem 0.9rem; border:1px solid var(--rule);">
+                  Manage Connections
+                </a>
               </div>
             ` : ''}
-            ${!isMe && authorId ? `
-              <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center;">
-                <button type="button" id="btn-profile-follow" class="btn-follow-text ${isFollowing ? 'following' : ''}"
-                        aria-live="polite"
-                        aria-label="${isFollowing ? 'Following ' + esc(name) + '. Click to unfollow.' : 'Follow ' + esc(name)}"
-                        onclick="window.readoraApp.toggleProfileFollow('${esc(authorId)}', ${isFollowing})">
-                  ${isFollowing ? esc(t('following', 'Following')) : esc(t('follow', 'Follow'))}
-                </button>
-                <button type="button" id="btn-profile-friend" class="btn-icon-quiet" style="font-size:0.85rem; padding:0.4rem 0.8rem; border:1px solid var(--rule);"
-                        onclick="window.readoraApp.handleProfileFriendAction('${esc(authorId)}')">
-                  Add Friend
-                </button>
-                <button type="button" id="btn-profile-call" class="btn-icon-quiet" style="font-size:0.85rem; padding:0.4rem 0.8rem; border:1px solid var(--rule); display:none;"
-                        onclick="window.readoraApp.initiateCall('${esc(authorId)}', '${esc(name)}')">
-                  📞 Call
-                </button>
-                <button type="button" id="btn-profile-message" class="btn-icon-quiet" style="font-size:0.85rem; padding:0.4rem 0.8rem; border:1px solid var(--rule); display:none;"
-                        onclick="window.readoraApp.openDirectChatWithUser('${esc(authorId)}')">
-                  💬 ${esc(t('message_friend_btn', 'Message'))}
-                </button>
-                <button type="button" class="btn-icon-quiet" style="font-size:0.8rem; color:var(--ink-muted); padding:0.4rem 0.6rem;"
-                        title="Block this user" onclick="window.readoraApp.blockUserFromProfile('${esc(authorId)}')">
-                  Block
-                </button>
-              </div>
-            ` : ''}
+            ${actionButtonsHtml}
           </div>
         </div>
       </div>
@@ -2238,9 +2526,234 @@ class ReadoraApp {
       </div>
     `;
 
-    // Check friendship status if authorId is available
-    if (!isMe && authorId && this.currentUser) {
-      this.checkFriendshipStatus(authorId);
+    this.applyNavigationScroll(navCtx);
+  }
+
+  renderProfileConnectionControls(authorId, name, status) {
+    if (status === 'friends') {
+      return `
+        <span class="btn-follow-text following" style="cursor:default;">Connected ✓</span>
+        <button type="button" id="btn-profile-message" class="btn-icon-quiet" style="font-size:0.85rem; padding:0.42rem 0.85rem; border:1px solid var(--rule);"
+                onclick="window.readoraApp.openDirectChatWithUser('${esc(authorId)}')">
+          💬 ${esc(t('message_friend_btn', 'Message'))}
+        </button>
+        <button type="button" id="btn-profile-call" class="btn-icon-quiet" style="font-size:0.85rem; padding:0.42rem 0.85rem; border:1px solid var(--rule);"
+                onclick="window.readoraApp.initiateCall('${esc(authorId)}', '${esc(name)}')">
+          📞 Call
+        </button>
+        <button type="button" id="btn-profile-friend" class="btn-icon-quiet" style="font-size:0.82rem; padding:0.42rem 0.75rem; border:1px solid var(--rule); color:var(--accent);"
+                onclick="window.readoraApp.handleProfileFriendAction('${esc(authorId)}', '${esc(name)}')">
+          Remove Connection
+        </button>
+      `;
+    }
+    if (status === 'pending_outgoing') {
+      return `
+        <button type="button" id="btn-profile-friend" class="btn-follow-text following"
+                onclick="window.readoraApp.handleProfileFriendAction('${esc(authorId)}', '${esc(name)}')">
+          Requested
+        </button>
+        <button type="button" id="btn-profile-cancel-req" class="btn-icon-quiet" style="font-size:0.82rem; padding:0.42rem 0.75rem; border:1px solid var(--rule);"
+                onclick="window.readoraApp.cancelConnectionRequest('${esc(authorId)}', '${esc(name)}')">
+          Cancel Request
+        </button>
+      `;
+    }
+    if (status === 'pending_incoming') {
+      return `
+        <button type="button" id="btn-profile-friend" class="btn-write-primary" style="font-size:0.85rem; padding:0.45rem 0.9rem;"
+                onclick="window.readoraApp.acceptConnectionRequest('${esc(authorId)}', '${esc(name)}')">
+          Accept Request
+        </button>
+        <button type="button" id="btn-profile-reject-req" class="btn-icon-quiet" style="font-size:0.85rem; padding:0.42rem 0.85rem; border:1px solid var(--rule); color:var(--accent);"
+                onclick="window.readoraApp.rejectConnectionRequest('${esc(authorId)}', '${esc(name)}')">
+          Reject
+        </button>
+      `;
+    }
+    return `
+      <button type="button" id="btn-profile-friend" class="btn-follow-text"
+              onclick="window.readoraApp.sendConnectionRequest('${esc(authorId)}', '${esc(name)}')">
+        Follow
+      </button>
+    `;
+  }
+
+  async renderConnectionsView(tab = 'connections', navCtx = {}) {
+    const view = document.getElementById('connections-view');
+    if (!view) return;
+    view.style.display = 'block';
+
+    const validTabs = ['connections', 'received', 'sent', 'discover'];
+    const activeTab = validTabs.includes(tab) ? tab : 'connections';
+    this.connectionsState.tab = activeTab;
+
+    if (!this.currentUser) {
+      view.innerHTML = this.authHydrated ? `
+        <div class="editorial-empty-state" style="padding: 3rem 1rem;">
+          <h3 class="empty-state-title">Connections &amp; Requests</h3>
+          <p class="empty-state-text">Sign in with Google to connect with READORA writers and readers, manage follow requests, and chat privately.</p>
+          <a href="login.html" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Login to READORA →</a>
+        </div>
+      ` : `<p style="color:var(--ink-muted); padding:2rem 0;">Loading connections...</p>`;
+      this.applyNavigationScroll(navCtx);
+      return;
+    }
+
+    view.innerHTML = `
+      <div class="connections-header">
+        <h2 style="font-family:var(--font-serif); font-size:2rem; font-weight:500; margin-bottom:0.35rem;">Connections</h2>
+        <p style="color:var(--ink-muted); font-size:0.95rem;">Manage your accepted connections, pending requests, and discover readers on READORA.</p>
+      </div>
+      <div class="connections-tabs" role="tablist">
+        <button type="button" class="connections-tab-btn ${activeTab === 'connections' ? 'active' : ''}" onclick="window.location.hash='#/connections/connections'">
+          My Connections <span class="connections-tab-count" id="conn-count-accepted">…</span>
+        </button>
+        <button type="button" class="connections-tab-btn ${activeTab === 'received' ? 'active' : ''}" onclick="window.location.hash='#/connections/received'">
+          Received Requests <span class="connections-tab-count" id="conn-count-received">…</span>
+        </button>
+        <button type="button" class="connections-tab-btn ${activeTab === 'sent' ? 'active' : ''}" onclick="window.location.hash='#/connections/sent'">
+          Sent Requests <span class="connections-tab-count" id="conn-count-sent">…</span>
+        </button>
+        <button type="button" class="connections-tab-btn ${activeTab === 'discover' ? 'active' : ''}" onclick="window.location.hash='#/connections/discover'">
+          Discover Users
+        </button>
+      </div>
+      <div id="connections-tab-body">
+        <p style="color:var(--ink-muted); font-size:0.9rem;">Loading...</p>
+      </div>
+    `;
+
+    try {
+      const [friendsRes, reqsRes, discoverRes] = await Promise.all([
+        fetch(`${this.apiBase}/api/friends`, { headers: this.authHeaders(), credentials: 'include', cache: 'no-store' }),
+        fetch(`${this.apiBase}/api/friends/requests`, { headers: this.authHeaders(), credentials: 'include', cache: 'no-store' }),
+        fetch(`${this.apiBase}/api/friends/discover?q=${encodeURIComponent(this.connectionsState.query || '')}`, { headers: this.authHeaders(), credentials: 'include', cache: 'no-store' })
+      ]);
+
+      const friendsData = friendsRes.ok ? await friendsRes.json() : { friends: [] };
+      const reqsData = reqsRes.ok ? await reqsRes.json() : { incoming: [], outgoing: [] };
+      const discoverData = discoverRes.ok ? await discoverRes.json() : { users: [] };
+
+      this.connectionsState.connections = friendsData.friends || [];
+      this.connectionsState.incoming = reqsData.incoming || [];
+      this.connectionsState.outgoing = reqsData.outgoing || [];
+      this.connectionsState.discovered = discoverData.users || [];
+
+      const cntAccepted = document.getElementById('conn-count-accepted');
+      const cntReceived = document.getElementById('conn-count-received');
+      const cntSent = document.getElementById('conn-count-sent');
+      if (cntAccepted) cntAccepted.textContent = String(this.connectionsState.connections.length);
+      if (cntReceived) cntReceived.textContent = String(this.connectionsState.incoming.length);
+      if (cntSent) cntSent.textContent = String(this.connectionsState.outgoing.length);
+
+      this.renderConnectionsTabBody(activeTab);
+    } catch (e) {
+      const body = document.getElementById('connections-tab-body');
+      if (body) body.innerHTML = `<p style="color:var(--accent); font-size:0.9rem;">Failed to load connections.</p>`;
+    }
+
+    this.applyNavigationScroll(navCtx);
+  }
+
+  renderConnectionsTabBody(activeTab) {
+    const body = document.getElementById('connections-tab-body');
+    if (!body) return;
+
+    const renderPersonCard = (u, actionsHtml) => `
+      <div class="connection-card">
+        <a class="connection-user-link" href="${profileLink({ id: u.id, handle: u.handle })}">
+          ${renderAvatarBadge(u, 44, '1rem')}
+          <div class="connection-user-meta">
+            <div class="connection-user-name">${esc(u.name)}</div>
+            <div class="connection-user-handle">${esc(u.handle)}</div>
+            ${u.bio ? `<div class="connection-user-bio">${esc(u.bio)}</div>` : ''}
+          </div>
+        </a>
+        <div class="connection-actions">${actionsHtml}</div>
+      </div>
+    `;
+
+    if (activeTab === 'connections') {
+      const list = this.connectionsState.connections || [];
+      body.innerHTML = list.length > 0
+        ? `<div class="connections-list">${list.map(u => renderPersonCard(u, `
+            <button type="button" class="btn-icon-quiet" style="font-size:0.84rem; padding:0.4rem 0.8rem; border:1px solid var(--rule);"
+                    onclick="window.readoraApp.openDirectChatWithUser('${esc(u.id)}')">💬 Message</button>
+            <button type="button" class="btn-icon-quiet" style="font-size:0.84rem; padding:0.4rem 0.8rem; border:1px solid var(--rule);"
+                    onclick="window.readoraApp.initiateCall('${esc(u.id)}', '${esc(u.name)}')">📞 Call</button>
+            <button type="button" class="btn-icon-quiet" style="font-size:0.82rem; padding:0.4rem 0.75rem; border:1px solid var(--rule); color:var(--accent);"
+                    onclick="window.readoraApp.removeConnectionFromHub('${esc(u.id)}', '${esc(u.name)}')">Remove Connection</button>
+          `)).join('')}</div>`
+        : `<div class="editorial-empty-state"><p class="empty-state-text">No connections yet. Discover READORA readers or accept pending requests to unlock private messaging and calls.</p>
+           <button type="button" class="empty-state-action" onclick="window.location.hash='#/connections/discover'">Discover Users →</button></div>`;
+      return;
+    }
+
+    if (activeTab === 'received') {
+      const list = this.connectionsState.incoming || [];
+      body.innerHTML = list.length > 0
+        ? `<div class="connections-list">${list.map(u => renderPersonCard(u, `
+            <button type="button" class="btn-write-primary" style="font-size:0.84rem; padding:0.42rem 0.85rem;"
+                    onclick="window.readoraApp.acceptConnectionRequest('${esc(u.id)}', '${esc(u.name)}', true)">Accept</button>
+            <button type="button" class="btn-icon-quiet" style="font-size:0.84rem; padding:0.4rem 0.8rem; border:1px solid var(--rule); color:var(--accent);"
+                    onclick="window.readoraApp.rejectConnectionRequest('${esc(u.id)}', '${esc(u.name)}', true)">Reject</button>
+          `)).join('')}</div>`
+        : `<div class="editorial-empty-state"><p class="empty-state-text">No received connection requests right now.</p></div>`;
+      return;
+    }
+
+    if (activeTab === 'sent') {
+      const list = this.connectionsState.outgoing || [];
+      body.innerHTML = list.length > 0
+        ? `<div class="connections-list">${list.map(u => renderPersonCard(u, `
+            <span class="btn-follow-text following" style="cursor:default;">Requested</span>
+            <button type="button" class="btn-icon-quiet" style="font-size:0.82rem; padding:0.4rem 0.75rem; border:1px solid var(--rule);"
+                    onclick="window.readoraApp.cancelConnectionRequest('${esc(u.id)}', '${esc(u.name)}', true)">Cancel Request</button>
+          `)).join('')}</div>`
+        : `<div class="editorial-empty-state"><p class="empty-state-text">You have no pending sent requests.</p></div>`;
+      return;
+    }
+
+    // Discover tab
+    const list = this.connectionsState.discovered || [];
+    body.innerHTML = `
+      <form id="connections-discover-form" class="connections-search-bar">
+        <input type="text" id="connections-discover-input" class="connections-search-input"
+               value="${esc(this.connectionsState.query || '')}" placeholder="Search people by name, @username, or bio..." />
+        <button type="submit" class="btn-write-primary" style="padding:0.5rem 1rem; font-size:0.85rem;">Search</button>
+      </form>
+      ${list.length > 0
+        ? `<div class="connections-list">${list.map(u => {
+            let act = '';
+            if (u.status === 'friends') {
+              act = `<span class="btn-follow-text following" style="cursor:default;">Connected ✓</span>
+                     <button type="button" class="btn-icon-quiet" style="font-size:0.82rem; padding:0.4rem 0.75rem; border:1px solid var(--rule);"
+                             onclick="window.readoraApp.openDirectChatWithUser('${esc(u.id)}')">💬 Message</button>`;
+            } else if (u.status === 'pending_outgoing') {
+              act = `<span class="btn-follow-text following" style="cursor:default;">Requested</span>
+                     <button type="button" class="btn-icon-quiet" style="font-size:0.82rem; padding:0.4rem 0.75rem; border:1px solid var(--rule);"
+                             onclick="window.readoraApp.cancelConnectionRequest('${esc(u.id)}', '${esc(u.name)}', true)">Cancel</button>`;
+            } else if (u.status === 'pending_incoming') {
+              act = `<button type="button" class="btn-write-primary" style="font-size:0.82rem; padding:0.4rem 0.8rem;"
+                             onclick="window.readoraApp.acceptConnectionRequest('${esc(u.id)}', '${esc(u.name)}', true)">Accept Request</button>`;
+            } else {
+              act = `<button type="button" class="btn-follow-text"
+                             onclick="window.readoraApp.sendConnectionRequest('${esc(u.id)}', '${esc(u.name)}', true)">Follow</button>`;
+            }
+            return renderPersonCard(u, act);
+          }).join('')}</div>`
+        : `<div class="editorial-empty-state"><p class="empty-state-text">No READORA users matched your search.</p></div>`}
+    `;
+
+    const form = document.getElementById('connections-discover-form');
+    if (form) {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const input = document.getElementById('connections-discover-input');
+        this.connectionsState.query = input ? input.value.trim() : '';
+        this.renderConnectionsView('discover', { skipScroll: true });
+      });
     }
   }
 
@@ -2274,13 +2787,15 @@ class ReadoraApp {
   async blockUserFromProfile(targetUserId) {
     if (!confirm('Are you sure you want to block this user? This will remove friendships and follows both ways.')) return;
     try {
-      const res = await fetch(`${this.apiBase}/api/users/${targetUserId}/block`, {
+      const res = await fetch(`${this.apiBase}/api/users/${encodeURIComponent(targetUserId)}/block`, {
         method: 'POST',
-        headers: this.authHeaders()
+        headers: this.authHeaders(),
+        credentials: 'include'
       });
       const data = await res.json();
       if (data.success) {
         this.showToast('User blocked.');
+        this.fetchFeaturedWriters();
         window.location.hash = '#/';
       } else {
         this.showToast(data.message || 'Failed to block user.');
@@ -2617,18 +3132,23 @@ class ReadoraApp {
 
   async unblockUser(targetUserId) {
     try {
-      const res = await fetch(`${this.apiBase}/api/users/${targetUserId}/block`, {
+      const res = await fetch(`${this.apiBase}/api/users/${encodeURIComponent(targetUserId)}/block`, {
         method: 'DELETE',
-        headers: this.authHeaders()
+        headers: this.authHeaders(),
+        credentials: 'include'
       });
       const data = await res.json();
       if (data.success) {
         this.showToast('User unblocked.');
-        this.renderSettings();
+        if (window.location.hash === '#/settings') {
+          this.renderSettings();
+        }
+        return true;
       }
     } catch (e) {
       this.showToast('Failed to unblock.');
     }
+    return false;
   }
 
   // ------------------------------------------------------------------------
@@ -2652,7 +3172,11 @@ class ReadoraApp {
   async pollNotifications() {
     if (!this.currentUser) return;
     try {
-      const res = await fetch(`${this.apiBase}/api/notifications/unread-count`, { headers: this.authHeaders() });
+      const res = await fetch(`${this.apiBase}/api/notifications/unread-count`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
       if (res.ok) {
         const data = await res.json();
         const badge = document.getElementById('notif-badge');
@@ -2674,7 +3198,11 @@ class ReadoraApp {
     container.innerHTML = '<p style="color:var(--ink-muted); font-size:0.9rem;">Loading notifications...</p>';
 
     try {
-      const res = await fetch(`${this.apiBase}/api/notifications`, { headers: this.authHeaders() });
+      const res = await fetch(`${this.apiBase}/api/notifications`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
       if (!res.ok) throw new Error('Failed to fetch');
       const data = await res.json();
       if (!data.success) throw new Error(data.message);
@@ -2698,17 +3226,32 @@ class ReadoraApp {
             <div style="font-size:0.75rem; text-transform:uppercase; letter-spacing:0.05em; color:var(--ink-muted); margin-bottom:0.75rem; font-weight:600;">
               ${title}
             </div>
-            ${items.map(n => `
-              <div style="display:flex; gap:0.75rem; align-items:flex-start; padding:0.6rem 0; border-bottom:1px solid var(--rule); ${n.read ? 'opacity:0.75;' : 'font-weight:500;'}">
-                <div class="user-monogram" style="width:36px; height:36px; font-size:0.8rem; border-radius:var(--radius-sm); border:1px solid var(--rule); display:flex; align-items:center; justify-content:center; background:var(--bg-paper-subtle); color:var(--accent);">
-                  ${esc(n.actor.avatar)}
-                </div>
+            ${items.map(n => {
+              const actorHref = profileLink({ id: n.actor && n.actor.id, handle: n.actor && n.actor.handle });
+              const showReqActions = n.type === 'friend_request' && !n.read && n.actor && n.actor.id;
+              return `
+              <div style="display:flex; gap:0.75rem; align-items:flex-start; padding:0.65rem 0; border-bottom:1px solid var(--rule); ${n.read ? 'opacity:0.75;' : 'font-weight:500;'}">
+                <a href="${actorHref}" onclick="document.getElementById('notifications-modal') && document.getElementById('notifications-modal').classList.remove('active');" title="${esc(n.actor.name || 'View profile')}">
+                  ${renderAvatarBadge(n.actor, 36, '0.8rem')}
+                </a>
                 <div style="flex:1;">
-                  <div style="font-size:0.85rem; line-height:1.4;">${esc(n.message)}</div>
+                  <div style="font-size:0.85rem; line-height:1.4;">
+                    <a href="${actorHref}" class="notif-actor-link" onclick="document.getElementById('notifications-modal') && document.getElementById('notifications-modal').classList.remove('active');">${esc(n.actor.name || 'Reader')}</a>
+                    — ${esc(n.message)}
+                  </div>
                   <div style="font-size:0.75rem; color:var(--ink-muted); margin-top:0.2rem;" class="tabular-nums">${esc(formatIndianDate(n.created_at))}</div>
+                  ${showReqActions ? `
+                    <div style="display:flex; gap:0.5rem; margin-top:0.5rem;">
+                      <button type="button" class="btn-write-primary" style="font-size:0.78rem; padding:0.3rem 0.7rem;"
+                              onclick="window.readoraApp.respondToConnectionNotification('${esc(n.actor.id)}', true)">Accept</button>
+                      <button type="button" class="btn-icon-quiet" style="font-size:0.78rem; padding:0.28rem 0.65rem; border:1px solid var(--rule); color:var(--accent);"
+                              onclick="window.readoraApp.respondToConnectionNotification('${esc(n.actor.id)}', false)">Reject</button>
+                    </div>
+                  ` : ''}
                 </div>
               </div>
-            `).join('')}
+              `;
+            }).join('')}
           </div>
         `;
       };
@@ -2723,11 +3266,22 @@ class ReadoraApp {
     }
   }
 
+  async respondToConnectionNotification(actorId, accept) {
+    if (accept) {
+      await this.acceptConnectionRequest(actorId, 'User', false);
+    } else {
+      await this.rejectConnectionRequest(actorId, 'User', false);
+    }
+    await this.loadNotifications();
+    this.pollNotifications();
+  }
+
   async markAllNotificationsRead() {
     try {
       const res = await fetch(`${this.apiBase}/api/notifications/mark-read`, {
         method: 'POST',
-        headers: this.authHeaders()
+        headers: this.authHeaders(),
+        credentials: 'include'
       });
       const data = await res.json();
       if (data.success) {
@@ -2740,102 +3294,170 @@ class ReadoraApp {
   }
 
   // ------------------------------------------------------------------------
-  // PHASE 6: FRIENDSHIP CONTROLS
+  // PHASE 6: CONNECTION & FOLLOW REQUEST CONTROLS
   // ------------------------------------------------------------------------
+  async sendConnectionRequest(targetUserId, targetName = 'User', fromConnectionsHub = false) {
+    if (!this.currentUser) {
+      this.showToast('Please sign in to send connection requests.');
+      return;
+    }
+    try {
+      const res = await fetch(`${this.apiBase}/api/friends/request`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ targetUserId })
+      });
+      const d = await res.json();
+      this.showToast(d.message || `Follow request sent to ${targetName}.`);
+      this.fetchFeaturedWriters();
+      if (fromConnectionsHub) {
+        this.renderConnectionsView(this.connectionsState.tab, { skipScroll: true });
+      } else {
+        this.refreshCurrentProfileIfMatches(targetUserId);
+      }
+    } catch (e) {
+      this.showToast('Failed to send connection request.');
+    }
+  }
+
+  async cancelConnectionRequest(targetUserId, targetName = 'User', fromConnectionsHub = false) {
+    if (!this.currentUser) return;
+    try {
+      const res = await fetch(`${this.apiBase}/api/friends/cancel`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ targetUserId })
+      });
+      const d = await res.json();
+      this.showToast(d.message || 'Request cancelled.');
+      this.fetchFeaturedWriters();
+      if (fromConnectionsHub) {
+        this.renderConnectionsView(this.connectionsState.tab, { skipScroll: true });
+      } else {
+        this.refreshCurrentProfileIfMatches(targetUserId);
+      }
+    } catch (e) {
+      this.showToast('Failed to cancel request.');
+    }
+  }
+
+  async acceptConnectionRequest(requesterId, requesterName = 'User', fromConnectionsHub = false) {
+    if (!this.currentUser) return;
+    try {
+      const res = await fetch(`${this.apiBase}/api/friends/accept`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ requesterId })
+      });
+      const d = await res.json();
+      this.showToast(d.message || `Connected with ${requesterName}.`);
+      this.fetchFeaturedWriters();
+      if (fromConnectionsHub) {
+        this.renderConnectionsView(this.connectionsState.tab, { skipScroll: true });
+      } else {
+        this.refreshCurrentProfileIfMatches(requesterId);
+      }
+    } catch (e) {
+      this.showToast('Failed to accept request.');
+    }
+  }
+
+  async rejectConnectionRequest(requesterId, requesterName = 'User', fromConnectionsHub = false) {
+    if (!this.currentUser) return;
+    try {
+      const res = await fetch(`${this.apiBase}/api/friends/decline`, {
+        method: 'POST',
+        headers: this.authHeaders(),
+        credentials: 'include',
+        body: JSON.stringify({ requesterId })
+      });
+      const d = await res.json();
+      this.showToast(d.message || 'Request rejected.');
+      this.fetchFeaturedWriters();
+      if (fromConnectionsHub) {
+        this.renderConnectionsView(this.connectionsState.tab, { skipScroll: true });
+      } else {
+        this.refreshCurrentProfileIfMatches(requesterId);
+      }
+    } catch (e) {
+      this.showToast('Failed to reject request.');
+    }
+  }
+
+  async removeConnectionFromHub(targetUserId, targetName = 'User') {
+    if (!confirm(`Remove ${targetName} from your connections?`)) return;
+    try {
+      const res = await fetch(`${this.apiBase}/api/friends/${encodeURIComponent(targetUserId)}`, {
+        method: 'DELETE',
+        headers: this.authHeaders(),
+        credentials: 'include'
+      });
+      const d = await res.json();
+      this.showToast(d.message || 'Connection removed.');
+      this.fetchFeaturedWriters();
+      this.renderConnectionsView('connections', { skipScroll: true });
+    } catch (e) {
+      this.showToast('Failed to remove connection.');
+    }
+  }
+
+  refreshCurrentProfileIfMatches(targetUserId) {
+    const hash = window.location.hash || '';
+    const m = /^#\/(u|profile)\/(.+)$/.exec(hash);
+    if (m) {
+      this.renderProfileView(decodeURIComponent(m[2]), { skipScroll: true });
+    } else if (this.activeProfileIdentifier === targetUserId) {
+      this.renderProfileView(this.activeProfileIdentifier, { skipScroll: true });
+    }
+  }
+
   async checkFriendshipStatus(targetUserId) {
     try {
-      const res = await fetch(`${this.apiBase}/api/friends/status/${targetUserId}`, { headers: this.authHeaders() });
+      const res = await fetch(`${this.apiBase}/api/friends/status/${encodeURIComponent(targetUserId)}`, {
+        headers: this.authHeaders(),
+        credentials: 'include'
+      });
       if (res.ok) {
         const data = await res.json();
-        const friendBtn = document.getElementById('btn-profile-friend');
-        const callBtn = document.getElementById('btn-profile-call');
-        const msgBtn = document.getElementById('btn-profile-message');
-        if (friendBtn) {
-          this.currentFriendStatus = data.status;
-          if (data.status === 'friends') {
-            friendBtn.textContent = 'Friends ✓';
-            friendBtn.style.color = 'var(--ink)';
-            if (callBtn) callBtn.style.display = 'inline-block';
-            if (msgBtn) msgBtn.style.display = 'inline-block';
-          } else if (data.status === 'pending_outgoing') {
-            friendBtn.textContent = 'Request Sent (Cancel)';
-            friendBtn.style.color = 'var(--ink-muted)';
-            if (callBtn) callBtn.style.display = 'none';
-            if (msgBtn) msgBtn.style.display = 'none';
-          } else if (data.status === 'pending_incoming') {
-            friendBtn.textContent = 'Accept Request';
-            friendBtn.style.color = 'var(--accent)';
-            if (callBtn) callBtn.style.display = 'none';
-            if (msgBtn) msgBtn.style.display = 'none';
-          } else {
-            friendBtn.textContent = 'Add Friend';
-            friendBtn.style.color = 'var(--ink)';
-            if (callBtn) callBtn.style.display = 'none';
-            if (msgBtn) msgBtn.style.display = 'none';
-          }
+        this.currentFriendStatus = data.status;
+        const container = document.getElementById('profile-connection-actions');
+        if (container) {
+          this.refreshCurrentProfileIfMatches(targetUserId);
         }
       }
     } catch (e) {}
   }
 
-  async handleProfileFriendAction(targetUserId) {
+  async handleProfileFriendAction(targetUserId, targetName = 'this user') {
     if (!this.currentUser) {
-      this.showToast('Please sign in to add friends.');
+      this.showToast('Please sign in to connect with users.');
       return;
     }
 
     const st = this.currentFriendStatus || 'none';
     if (st === 'none') {
-      try {
-        const res = await fetch(`${this.apiBase}/api/friends/request`, {
-          method: 'POST',
-          headers: this.authHeaders(),
-          body: JSON.stringify({ targetUserId })
-        });
-        const d = await res.json();
-        this.showToast(d.message);
-        this.checkFriendshipStatus(targetUserId);
-      } catch (e) {
-        this.showToast('Failed to send request.');
-      }
+      await this.sendConnectionRequest(targetUserId, targetName, false);
     } else if (st === 'pending_outgoing') {
-      try {
-        const res = await fetch(`${this.apiBase}/api/friends/cancel`, {
-          method: 'POST',
-          headers: this.authHeaders(),
-          body: JSON.stringify({ targetUserId })
-        });
-        const d = await res.json();
-        this.showToast(d.message);
-        this.checkFriendshipStatus(targetUserId);
-      } catch (e) {
-        this.showToast('Failed to cancel request.');
-      }
+      await this.cancelConnectionRequest(targetUserId, targetName, false);
     } else if (st === 'pending_incoming') {
-      try {
-        const res = await fetch(`${this.apiBase}/api/friends/accept`, {
-          method: 'POST',
-          headers: this.authHeaders(),
-          body: JSON.stringify({ requesterId: targetUserId })
-        });
-        const d = await res.json();
-        this.showToast(d.message);
-        this.checkFriendshipStatus(targetUserId);
-      } catch (e) {
-        this.showToast('Failed to accept request.');
-      }
+      await this.acceptConnectionRequest(targetUserId, targetName, false);
     } else if (st === 'friends') {
-      if (confirm('Remove this person from your friends list?')) {
+      if (confirm(`Remove ${targetName} from your connections?`)) {
         try {
-          const res = await fetch(`${this.apiBase}/api/friends/${targetUserId}`, {
+          const res = await fetch(`${this.apiBase}/api/friends/${encodeURIComponent(targetUserId)}`, {
             method: 'DELETE',
-            headers: this.authHeaders()
+            headers: this.authHeaders(),
+            credentials: 'include'
           });
           const d = await res.json();
-          this.showToast(d.message);
-          this.checkFriendshipStatus(targetUserId);
+          this.showToast(d.message || 'Connection removed.');
+          this.fetchFeaturedWriters();
+          this.refreshCurrentProfileIfMatches(targetUserId);
         } catch (e) {
-          this.showToast('Failed to remove friend.');
+          this.showToast('Failed to remove connection.');
         }
       }
     }
@@ -2867,6 +3489,7 @@ class ReadoraApp {
       const res = await fetch(`${this.apiBase}/api/calls/token`, {
         method: 'POST',
         headers: this.authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ targetUserId })
       });
       const data = await res.json();
@@ -2886,6 +3509,7 @@ class ReadoraApp {
           await fetch(`${this.apiBase}/api/calls/missed`, {
             method: 'POST',
             headers: this.authHeaders(),
+            credentials: 'include',
             body: JSON.stringify({ targetUserId, room: data.room })
           }).catch(() => {});
           setTimeout(() => this.endCall(), 2000);
@@ -2994,7 +3618,10 @@ class ReadoraApp {
         html += essays.map(e => `
           <div class="search-result-item" onclick="window.readoraApp.openFullArticle('${esc(e.id)}'); document.getElementById('search-results-dropdown').style.display='none';">
             <span class="search-item-title">${esc(e.title)}</span>
-            <span class="search-item-meta">${esc(e.author)} · ${esc(e.category)} · ${esc(e.readTime)}</span>
+            <span class="search-item-meta">
+              <a class="author-link" href="${profileLink({ id: e.author_id, handle: e.handle })}" onclick="event.stopPropagation(); document.getElementById('search-results-dropdown').style.display='none';">${esc(e.author)}</a>
+              · ${esc(e.category)} · ${esc(e.readTime)}
+            </span>
           </div>
         `).join('');
       }
@@ -3002,8 +3629,12 @@ class ReadoraApp {
       if (writers.length > 0) {
         html += `<div class="search-group-header">Writers (${writers.length})</div>`;
         html += writers.map(w => `
-          <a class="search-result-item" href="${profileLink(w.handle)}" onclick="document.getElementById('search-results-dropdown').style.display='none';">
-            <span class="search-item-title">${esc(w.name)} <span style="font-size:0.8rem; color:var(--ink-muted);">${esc(w.handle)}</span></span>
+          <a class="search-result-item" href="${profileLink({ id: w.id, handle: w.handle })}" onclick="document.getElementById('search-results-dropdown').style.display='none';">
+            <span class="search-item-title" style="display:flex; align-items:center; gap:0.5rem;">
+              ${renderAvatarBadge(w, 24, '0.65rem')}
+              <span>${esc(w.name)}</span>
+              <span style="font-size:0.8rem; color:var(--ink-muted);">${esc(w.handle)}</span>
+            </span>
             <span class="search-item-meta">${esc(w.readers)} · ${esc(w.bio || 'Author on Readora')}</span>
           </a>
         `).join('');
@@ -3044,7 +3675,11 @@ class ReadoraApp {
   async pollMessagesBadge() {
     if (!this.currentUser) return;
     try {
-      const res = await fetch(`${this.apiBase}/api/messages/unread-count`, { headers: this.authHeaders() });
+      const res = await fetch(`${this.apiBase}/api/messages/unread-count`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
       if (res.ok) {
         const data = await res.json();
         const badge = document.getElementById('msg-badge');
@@ -3088,27 +3723,30 @@ class ReadoraApp {
     this.activeChatConvId = null;
   }
 
-  async renderMessagesView(convId) {
+  async renderMessagesView(convId, navCtx = {}) {
     const msgView = document.getElementById('messages-view');
     if (!msgView) return;
 
     if (!this.currentUser) {
       this.stopActiveChatPolling();
-      msgView.innerHTML = `
+      msgView.innerHTML = this.authHydrated ? `
         <div class="editorial-empty-state" style="padding: 3rem 1rem;">
           <h3 class="empty-state-title">${esc(t('nav_messages', 'Direct Messages'))}</h3>
           <p class="empty-state-text">Please sign in to read and send messages.</p>
           <a href="login.html" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Log In to Readora →</a>
         </div>
-      `;
+      ` : `<p style="color:var(--ink-muted); padding:2rem 0;">Loading messages...</p>`;
+      this.applyNavigationScroll(navCtx);
       return;
     }
 
     if (convId) {
       await this.renderConversationChat(convId);
+      this.applyNavigationScroll(navCtx);
     } else {
       this.stopActiveChatPolling();
       await this.renderConversationList();
+      this.applyNavigationScroll(navCtx);
     }
   }
 
@@ -3117,13 +3755,18 @@ class ReadoraApp {
     if (!msgView) return;
 
     msgView.innerHTML = `
-      <div style="padding-bottom:1.5rem; margin-bottom:1.5rem; border-bottom:1px solid var(--rule);">
-        <h2 style="font-family:var(--font-serif); font-size:2rem; font-weight:500; margin-bottom:0.4rem;">
-          ${esc(t('messages_title', 'Direct Messages'))}
-        </h2>
-        <p style="color:var(--ink-muted); font-size:0.95rem;">
-          Private discussions between accepted friends.
-        </p>
+      <div style="display:flex; align-items:flex-end; justify-content:space-between; flex-wrap:wrap; gap:1rem; padding-bottom:1.5rem; margin-bottom:1.5rem; border-bottom:1px solid var(--rule);">
+        <div>
+          <h2 style="font-family:var(--font-serif); font-size:2rem; font-weight:500; margin-bottom:0.4rem;">
+            ${esc(t('messages_title', 'Direct Messages'))}
+          </h2>
+          <p style="color:var(--ink-muted); font-size:0.95rem;">
+            Private discussions between accepted connections.
+          </p>
+        </div>
+        <a href="#/connections" class="btn-icon-quiet" style="text-decoration:none; font-size:0.85rem; padding:0.42rem 0.9rem; border:1px solid var(--rule);">
+          Manage Connections →
+        </a>
       </div>
       <div id="conversations-list-container">
         <p style="color:var(--ink-muted); font-size:0.9rem;">${esc(t('loading', 'Loading...'))}</p>
@@ -3131,7 +3774,11 @@ class ReadoraApp {
     `;
 
     try {
-      const res = await fetch(`${this.apiBase}/api/conversations`, { headers: this.authHeaders() });
+      const res = await fetch(`${this.apiBase}/api/conversations`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
       const data = await res.json();
       const container = document.getElementById('conversations-list-container');
       if (!container) return;
@@ -3139,8 +3786,8 @@ class ReadoraApp {
       if (!data.success || !Array.isArray(data.conversations) || data.conversations.length === 0) {
         container.innerHTML = `
           <div class="editorial-empty-state" style="padding: 3rem 1rem;">
-            <p class="empty-state-text">${esc(t('messages_empty', 'You have not started any conversations yet. Add friends to begin.'))}</p>
-            <a href="#/explore" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Explore Writers →</a>
+            <p class="empty-state-text">${esc(t('messages_empty', 'You have not started any conversations yet. Connect with writers to begin messaging.'))}</p>
+            <a href="#/connections/discover" class="empty-state-action" style="display:inline-block; margin-top:1rem; text-decoration:none;">Discover Users →</a>
           </div>
         `;
         return;
@@ -3150,22 +3797,23 @@ class ReadoraApp {
         <div class="conversation-list">
           ${data.conversations.map(c => {
             const u = c.otherUser || { name: 'Deleted user', handle: '@deleted' };
-            const initials = (u.name || 'CR').split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
-            const avatarHtml = u.avatar_url
-              ? `<img src="${esc(u.avatar_url)}" alt="${esc(u.name)}" style="width:44px; height:44px; border-radius:var(--radius-sm); object-fit:cover; border:1px solid var(--rule);" />`
-              : `<div class="user-monogram" style="width:44px; height:44px; font-size:1rem; border-radius:var(--radius-sm); border:1px solid var(--rule); display:flex; align-items:center; justify-content:center; background:var(--bg-paper-subtle); color:var(--accent); font-family:var(--font-serif);">${esc(initials)}</div>`;
             const unreadBadge = c.unreadCount > 0
               ? `<span class="conversation-unread-badge">${c.unreadCount}</span>`
               : '';
             const previewText = c.preview || 'No messages yet';
             const timeStr = c.last_message_at ? formatIndianDate(c.last_message_at) : '';
+            const hasProfile = u && u.id && u.handle !== '@deleted';
 
             return `
               <div class="conversation-card ${c.unreadCount > 0 ? 'unread' : ''}" onclick="window.location.hash='#/messages/${esc(c.id)}'">
-                ${avatarHtml}
+                ${hasProfile
+                  ? `<a href="${profileLink(u)}" onclick="event.stopPropagation();" title="View ${esc(u.name)}'s profile">${renderAvatarBadge(u, 44, '1rem')}</a>`
+                  : renderAvatarBadge(u, 44, '1rem')}
                 <div class="conversation-card-body">
                   <div class="conversation-card-header">
-                    <span class="conversation-card-name">${esc(u.name)}</span>
+                    ${hasProfile
+                      ? `<a href="${profileLink(u)}" class="conversation-card-name author-link" onclick="event.stopPropagation();">${esc(u.name)}</a>`
+                      : `<span class="conversation-card-name">${esc(u.name)}</span>`}
                     <span class="conversation-card-time">${esc(timeStr)}</span>
                   </div>
                   <div style="display:flex; align-items:center; justify-content:space-between; gap:0.5rem;">
@@ -3190,9 +3838,12 @@ class ReadoraApp {
     const msgView = document.getElementById('messages-view');
     if (!msgView) return;
 
+    this.chatEarlierMessages = [];
+    this.chatHasMore = false;
+
     msgView.innerHTML = `
       <div id="active-chat-wrapper" class="chat-container">
-        <div class="chat-header">
+        <div class="chat-header" style="justify-content:space-between;">
           <div class="chat-header-user">
             <a href="#/messages" class="btn-icon-quiet" style="text-decoration:none; display:inline-flex; align-items:center; justify-content:center; font-size:1.1rem; width:32px; height:32px;" title="${esc(t('conversation_back', 'Back to Conversations'))}">
               ←
@@ -3201,9 +3852,10 @@ class ReadoraApp {
               <span style="font-size:0.9rem; color:var(--ink-muted);">${esc(t('loading', 'Loading...'))}</span>
             </div>
           </div>
+          <div id="chat-header-actions" style="display:flex; align-items:center; gap:0.5rem;"></div>
         </div>
         <div id="chat-readonly-banner" style="display:none;" class="chat-banner-readonly">
-          ${esc(t('conversation_readonly_banner', 'This conversation is read-only because you are no longer friends.'))}
+          ${esc(t('conversation_readonly_banner', 'This conversation is read-only because you are no longer connected.'))}
         </div>
         <div id="chat-messages-stream" class="chat-stream">
           <p style="color:var(--ink-muted); font-size:0.9rem; text-align:center;">${esc(t('loading', 'Loading messages...'))}</p>
@@ -3255,10 +3907,34 @@ class ReadoraApp {
     this.markConversationAsRead(convId);
   }
 
-  async fetchAndRenderMessages(convId, isInitialLoad = false) {
+  async loadOlderMessages(convId) {
+    const oldest = (this.chatEarlierMessages && this.chatEarlierMessages[0]) || null;
+    const cursor = oldest && oldest.created_at ? oldest.created_at : null;
+    if (!cursor) return;
     try {
-      const res = await fetch(`${this.apiBase}/api/conversations/${encodeURIComponent(convId)}/messages`, {
-        headers: this.authHeaders()
+      const res = await fetch(`${this.apiBase}/api/conversations/${encodeURIComponent(convId)}/messages?limit=100&before=${encodeURIComponent(cursor)}`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data.success && Array.isArray(data.messages)) {
+        const existingIds = new Set(this.chatEarlierMessages.map(m => m.id));
+        const older = data.messages.filter(m => !existingIds.has(m.id));
+        this.chatEarlierMessages = [...older, ...this.chatEarlierMessages];
+        this.chatHasMore = Boolean(data.hasMore);
+        await this.fetchAndRenderMessages(convId, false, true);
+      }
+    } catch (e) {}
+  }
+
+  async fetchAndRenderMessages(convId, isInitialLoad = false, preserveOlderScroll = false) {
+    try {
+      const res = await fetch(`${this.apiBase}/api/conversations/${encodeURIComponent(convId)}/messages?limit=200`, {
+        headers: this.authHeaders(),
+        credentials: 'include',
+        cache: 'no-store'
       });
       if (!res.ok) {
         if (res.status === 404) {
@@ -3276,16 +3952,31 @@ class ReadoraApp {
       if (!data.success) return;
 
       const otherUser = data.otherUser || { name: 'Deleted user', handle: '@deleted' };
+      const hasProfile = otherUser && otherUser.id && otherUser.handle !== '@deleted';
       const headerInfo = document.getElementById('chat-header-user-info');
       if (headerInfo) {
-        const initials = (otherUser.name || 'CR').split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase();
-        headerInfo.innerHTML = `
-          <div class="user-monogram" style="width:32px; height:32px; font-size:0.85rem; border-radius:var(--radius-sm); border:1px solid var(--rule); display:flex; align-items:center; justify-content:center; background:var(--bg-paper); color:var(--accent); font-family:var(--font-serif);">${esc(initials)}</div>
-          <div>
-            <span style="font-weight:500; font-size:0.92rem; color:var(--ink);">${esc(otherUser.name)}</span>
-            <span style="font-size:0.75rem; color:var(--ink-muted); margin-left:0.35rem;">${data.isReadOnly ? '(Former friend)' : '· Friend'}</span>
-          </div>
-        `;
+        const statusLabel = data.isReadOnly ? '(Read-only)' : '· Connected';
+        headerInfo.innerHTML = hasProfile
+          ? `<a class="chat-user-link" href="${profileLink(otherUser)}">
+               ${renderAvatarBadge(otherUser, 34, '0.85rem')}
+               <div>
+                 <span class="chat-user-name" style="font-weight:500; font-size:0.94rem; color:var(--ink);">${esc(otherUser.name)}</span>
+                 <span style="font-size:0.75rem; color:var(--ink-muted); margin-left:0.35rem;">${statusLabel}</span>
+               </div>
+             </a>`
+          : `${renderAvatarBadge(otherUser, 34, '0.85rem')}
+             <div>
+               <span style="font-weight:500; font-size:0.94rem; color:var(--ink);">${esc(otherUser.name)}</span>
+               <span style="font-size:0.75rem; color:var(--ink-muted); margin-left:0.35rem;">${statusLabel}</span>
+             </div>`;
+      }
+
+      const headerActions = document.getElementById('chat-header-actions');
+      if (headerActions) {
+        headerActions.innerHTML = (!data.isReadOnly && hasProfile)
+          ? `<button type="button" class="btn-icon-quiet" style="font-size:0.82rem; padding:0.35rem 0.7rem; border:1px solid var(--rule);"
+                     onclick="window.readoraApp.initiateCall('${esc(otherUser.id)}', '${esc(otherUser.name)}')">📞 Call</button>`
+          : '';
       }
 
       // Read-only banner & composer toggle
@@ -3294,16 +3985,31 @@ class ReadoraApp {
       if (roBanner) roBanner.style.display = data.isReadOnly ? 'block' : 'none';
       if (composer) composer.style.display = data.isReadOnly ? 'none' : 'block';
 
-      // Render messages
+      // Merge any older loaded slices with latest slice in chronological order
+      const latestMessages = data.messages || [];
+      const latestIds = new Set(latestMessages.map(m => m.id));
+      const olderOnly = (this.chatEarlierMessages || []).filter(m => !latestIds.has(m.id));
+      const allMessages = [...olderOnly, ...latestMessages];
+      if (olderOnly.length === 0) {
+        this.chatEarlierMessages = [...latestMessages];
+        this.chatHasMore = Boolean(data.hasMore);
+      } else {
+        this.chatEarlierMessages = allMessages;
+      }
+
       const stream = document.getElementById('chat-messages-stream');
       if (!stream) return;
 
-      if (!data.messages || data.messages.length === 0) {
+      if (allMessages.length === 0) {
         stream.innerHTML = `<p style="color:var(--ink-muted); font-size:0.85rem; text-align:center; margin:auto 0;">No messages yet. Send a note to say hello.</p>`;
         return;
       }
 
-      const msgHtml = data.messages.map(m => {
+      const loadMoreHtml = this.chatHasMore
+        ? `<div class="chat-load-more-wrap"><button type="button" class="btn-icon-quiet" style="font-size:0.8rem; padding:0.35rem 0.75rem; border:1px solid var(--rule);" onclick="window.readoraApp.loadOlderMessages('${esc(convId)}')">Load earlier messages</button></div>`
+        : '';
+
+      const msgHtml = loadMoreHtml + allMessages.map(m => {
         const isSent = m.is_mine;
         const rowClass = isSent ? 'sent' : 'received';
         const bubbleClass = m.is_deleted ? 'deleted' : (isSent ? 'sent' : 'received');
@@ -3326,11 +4032,13 @@ class ReadoraApp {
         `;
       }).join('');
 
-      // Check if user is scrolled near bottom before replacing
+      const prevScrollHeight = stream.scrollHeight;
       const isScrolledToBottom = stream.scrollHeight - stream.clientHeight <= stream.scrollTop + 50;
       stream.innerHTML = msgHtml;
 
-      if (isInitialLoad || isScrolledToBottom) {
+      if (preserveOlderScroll) {
+        stream.scrollTop = Math.max(0, stream.scrollHeight - prevScrollHeight);
+      } else if (isInitialLoad || isScrolledToBottom) {
         stream.scrollTop = stream.scrollHeight;
       }
     } catch (err) {
@@ -3364,6 +4072,7 @@ class ReadoraApp {
       const res = await fetch(`${this.apiBase}/api/conversations/${encodeURIComponent(convId)}/messages`, {
         method: 'POST',
         headers: this.authHeaders(),
+        credentials: 'include',
         body: JSON.stringify({ body: text })
       });
 
@@ -3371,7 +4080,7 @@ class ReadoraApp {
       if (res.status === 429) {
         this.showToast(t('too_many_messages_err', 'Too many messages. Please slow down.'));
       } else if (res.status === 403) {
-        this.showToast(data.message || t('must_be_friends_err', 'You must be friends to send messages.'));
+        this.showToast(data.message || t('must_be_friends_err', 'You must be connected to send messages.'));
       } else if (data.success) {
         input.value = '';
         const charCounter = document.getElementById('chat-char-counter');
@@ -3396,7 +4105,8 @@ class ReadoraApp {
     try {
       const res = await fetch(`${this.apiBase}/api/messages/${encodeURIComponent(msgId)}`, {
         method: 'DELETE',
-        headers: this.authHeaders()
+        headers: this.authHeaders(),
+        credentials: 'include'
       });
 
       const data = await res.json();
@@ -3415,7 +4125,8 @@ class ReadoraApp {
     try {
       await fetch(`${this.apiBase}/api/conversations/${encodeURIComponent(convId)}/read`, {
         method: 'POST',
-        headers: this.authHeaders()
+        headers: this.authHeaders(),
+        credentials: 'include'
       });
       this.pollMessagesBadge();
     } catch (e) {}
@@ -3423,13 +4134,14 @@ class ReadoraApp {
 
   async openDirectChatWithUser(targetUserId) {
     if (!this.currentUser) {
-      this.showToast('Please sign in to message friends.');
+      this.showToast('Please sign in to message connections.');
       return;
     }
     try {
       const res = await fetch(`${this.apiBase}/api/conversations/${encodeURIComponent(targetUserId)}`, {
         method: 'POST',
-        headers: this.authHeaders()
+        headers: this.authHeaders(),
+        credentials: 'include'
       });
       const data = await res.json();
       if (data.success && data.conversation) {

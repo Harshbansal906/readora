@@ -1127,6 +1127,7 @@ router.get('/me', authMiddleware, async (req, res) => {
 
     res.json({
       success: true,
+      authType: req.authType,
       user: {
         ...user,
         email_verified: Boolean(user.email_verified),

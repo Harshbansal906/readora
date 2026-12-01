@@ -13,30 +13,76 @@ if (isProd) {
 
 const JWT_SECRET = process.env.JWT_SECRET || DEV_FALLBACK_SECRET;
 
-function authMiddleware(req, res, next) {
-  let token = null;
-  let authType = null;
+function extractCandidates(req) {
+  const candidates = [];
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.split(' ')[1];
-    authType = 'bearer';
-  } else if (req.cookies && req.cookies.token) {
-    token = req.cookies.token;
-    authType = 'cookie';
+    const bearer = authHeader.split(' ')[1];
+    if (bearer && bearer !== 'null' && bearer !== 'undefined') {
+      candidates.push({ token: bearer, authType: 'bearer' });
+    }
   }
+  if (req.cookies && req.cookies.token) {
+    candidates.push({ token: req.cookies.token, authType: 'cookie' });
+  }
+  return candidates;
+}
 
-  if (!token) {
+function verifyRequestToken(req) {
+  const candidates = extractCandidates(req);
+  if (candidates.length === 0) return { missing: true };
+
+  for (const candidate of candidates) {
+    try {
+      const decoded = jwt.verify(candidate.token, JWT_SECRET);
+      return { decoded, authType: candidate.authType };
+    } catch (err) {
+      // Try next candidate (e.g., valid httpOnly cookie when localStorage Bearer token is stale)
+    }
+  }
+  return { invalid: true };
+}
+
+function authMiddleware(req, res, next) {
+  const result = verifyRequestToken(req);
+  if (result.missing) {
     return res.status(401).json({ success: false, message: 'Authentication required. No token provided.' });
   }
+  if (result.invalid || !result.decoded) {
+    return res.status(401).json({ success: false, message: 'Invalid or expired token.' });
+  }
 
-  try {
-    const decoded = jwt.verify(token, JWT_SECRET);
-    req.user = decoded;
-    req.authType = authType;
+  req.user = result.decoded;
+  req.authType = result.authType;
 
-    // CSRF Protection for state-changing requests authenticated via cookie
+  // CSRF Protection for state-changing requests authenticated via cookie
+  const method = req.method.toUpperCase();
+  if (result.authType === 'cookie' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    const clientToken = req.headers['x-csrf-token'] || 
+                        req.headers['x-xsrf-token'] || 
+                        (req.body && req.body._csrf);
+    const cookieToken = req.cookies && req.cookies.readora_csrf;
+
+    if (!clientToken || !cookieToken || clientToken !== cookieToken) {
+      return res.status(403).json({
+        success: false,
+        message: 'Invalid or missing CSRF token. State-changing requests authenticated via session cookies must include a valid X-CSRF-Token header.'
+      });
+    }
+  }
+
+  next();
+}
+
+// Optional Auth (passes user if token exists, but doesn't block if guest)
+function optionalAuthMiddleware(req, res, next) {
+  const result = verifyRequestToken(req);
+  if (result.decoded) {
+    req.user = result.decoded;
+    req.authType = result.authType;
+
     const method = req.method.toUpperCase();
-    if (authType === 'cookie' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    if (result.authType === 'cookie' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
       const clientToken = req.headers['x-csrf-token'] || 
                           req.headers['x-xsrf-token'] || 
                           (req.body && req.body._csrf);
@@ -48,48 +94,6 @@ function authMiddleware(req, res, next) {
           message: 'Invalid or missing CSRF token. State-changing requests authenticated via session cookies must include a valid X-CSRF-Token header.'
         });
       }
-    }
-
-    next();
-  } catch (err) {
-    return res.status(401).json({ success: false, message: 'Invalid or expired token.' });
-  }
-}
-
-// Optional Auth (passes user if token exists, but doesn't block if guest)
-function optionalAuthMiddleware(req, res, next) {
-  let token = null;
-  let authType = null;
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    token = authHeader.split(' ')[1];
-    authType = 'bearer';
-  } else if (req.cookies && req.cookies.token) {
-    token = req.cookies.token;
-    authType = 'cookie';
-  }
-
-  if (token) {
-    try {
-      req.user = jwt.verify(token, JWT_SECRET);
-      req.authType = authType;
-
-      const method = req.method.toUpperCase();
-      if (authType === 'cookie' && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-        const clientToken = req.headers['x-csrf-token'] || 
-                            req.headers['x-xsrf-token'] || 
-                            (req.body && req.body._csrf);
-        const cookieToken = req.cookies && req.cookies.readora_csrf;
-
-        if (!clientToken || !cookieToken || clientToken !== cookieToken) {
-          return res.status(403).json({
-            success: false,
-            message: 'Invalid or missing CSRF token. State-changing requests authenticated via session cookies must include a valid X-CSRF-Token header.'
-          });
-        }
-      }
-    } catch (err) {
-      // Ignore token verification failure for optional auth
     }
   }
   next();

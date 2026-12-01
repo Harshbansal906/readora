@@ -214,7 +214,7 @@ router.get('/:id/messages', authMiddleware, async (req, res) => {
   try {
     const convId = req.params.id;
     const currentUserId = req.user.id;
-    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 30));
+    const limit = Math.min(200, Math.max(1, parseInt(req.query.limit, 10) || 50));
     const beforeCursor = req.query.before; // created_at or message id
 
     // Find conversation
@@ -238,7 +238,7 @@ router.get('/:id/messages', authMiddleware, async (req, res) => {
     const friendStatus = await areFriends(currentUserId, otherUserId);
 
     let query = `
-      SELECT m.*, u.name as sender_name, u.avatar as sender_avatar, u.avatar_url as sender_avatar_url
+      SELECT m.*, u.name as sender_name, u.handle as sender_handle, u.avatar as sender_avatar, u.avatar_url as sender_avatar_url
       FROM messages m
       LEFT JOIN users u ON m.sender_id = u.id
       WHERE m.conversation_id = ?
@@ -264,6 +264,7 @@ router.get('/:id/messages', authMiddleware, async (req, res) => {
         conversation_id: m.conversation_id,
         sender_id: m.sender_id,
         sender_name: m.sender_name || 'Deleted user',
+        sender_handle: m.sender_handle || null,
         sender_avatar: m.sender_avatar || 'DU',
         sender_avatar_url: m.sender_avatar_url || null,
         body: isDeleted ? 'This message was deleted.' : escapeHtml(m.body),
@@ -279,7 +280,7 @@ router.get('/:id/messages', authMiddleware, async (req, res) => {
 
     // Check other user details
     const otherUser = await db.getAsync(`
-      SELECT id, name, handle, avatar, avatar_url FROM users WHERE id = ?
+      SELECT id, name, handle, avatar, avatar_url, bio FROM users WHERE id = ?
     `, [otherUserId]);
 
     res.json({
@@ -421,6 +422,11 @@ router.post('/:id/read', authMiddleware, async (req, res) => {
     // Verify conversation membership
     const conv = await db.getAsync(`SELECT * FROM conversations WHERE id = ?`, [convId]);
     if (!conv || (conv.user_low_id !== currentUserId && conv.user_high_id !== currentUserId)) {
+      return res.status(404).json({ success: false, message: 'Conversation not found.' });
+    }
+
+    const otherUserId = conv.user_low_id === currentUserId ? conv.user_high_id : conv.user_low_id;
+    if (await isBlocked(currentUserId, otherUserId)) {
       return res.status(404).json({ success: false, message: 'Conversation not found.' });
     }
 

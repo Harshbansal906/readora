@@ -314,6 +314,8 @@ async function initPostgres() {
     )
   `);
   await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_friendships_addressee ON friendships(addressee_id, status)`);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships(requester_id, status)`);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_notifications_actor ON notifications(user_id, actor_id, type)`);
   await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks(blocked_id)`);
 
   // Direct Messages (Conversations & Messages)
@@ -512,6 +514,8 @@ async function initSqlite() {
     )
   `);
   await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_friendships_addressee ON friendships(addressee_id, status)`);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_friendships_requester ON friendships(requester_id, status)`);
+  await db.runAsync(`CREATE INDEX IF NOT EXISTS idx_notifications_actor ON notifications(user_id, actor_id, type)`);
 
   // Blocks Table (Phase 6)
   await db.runAsync(`

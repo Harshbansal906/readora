@@ -152,14 +152,36 @@ router.post('/token', authMiddleware, async (req, res) => {
   }
 });
 
-// POST /api/calls/missed - Record a missed call notification
+// POST /api/calls/missed - Record a missed call notification (connections only)
 router.post('/missed', authMiddleware, async (req, res) => {
   try {
     const callerId = req.user.id;
     const { targetUserId, room } = req.body;
 
-    if (!targetUserId) {
-      return res.status(400).json({ success: false, message: 'Target user ID is required.' });
+    if (!targetUserId || targetUserId === callerId) {
+      return res.status(400).json({ success: false, message: 'Valid target user ID is required.' });
+    }
+
+    const block = await db.getAsync(`
+      SELECT 1 FROM blocks
+      WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)
+    `, [callerId, targetUserId, targetUserId, callerId]);
+    if (block) {
+      return res.status(403).json({ success: false, message: 'Unable to reach user due to privacy settings.' });
+    }
+
+    const friendship = await db.getAsync(`
+      SELECT 1 FROM friendships
+      WHERE status = 'accepted'
+      AND ((requester_id = ? AND addressee_id = ?) OR (requester_id = ? AND addressee_id = ?))
+    `, [callerId, targetUserId, targetUserId, callerId]);
+    if (!friendship) {
+      return res.status(403).json({ success: false, message: 'Calls are only permitted between accepted connections.' });
+    }
+
+    const targetUser = await db.getAsync(`SELECT id FROM users WHERE id = ?`, [targetUserId]);
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: 'Target user not found.' });
     }
 
     const notifId = `notif_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
